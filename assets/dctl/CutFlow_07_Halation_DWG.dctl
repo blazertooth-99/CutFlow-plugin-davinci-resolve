@@ -1,0 +1,68 @@
+// ============================================================================
+// CutFlow_07_Halation_DWG.dctl
+// Node 07: Analog Film Red/Amber Highlight Edge Bleed (DaVinci Wide Gamut / DI)
+// DaVinci Intermediate Calibration: Middle Gray = 0.336043, Diffuse White = 0.513047
+// ============================================================================
+
+DEFINE_UI_PARAMS(p_strength, Halation Strength, DCTLUI_SLIDER_FLOAT, 0.35, 0.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_threshold, Highlight Threshold, DCTLUI_SLIDER_FLOAT, 0.48, 0.30, 0.80, 0.01)
+DEFINE_UI_PARAMS(p_radius, Spread Radius (px), DCTLUI_SLIDER_FLOAT, 6.0, 1.0, 20.0, 0.5)
+DEFINE_UI_PARAMS(p_amber, Amber Secondary Mix, DCTLUI_SLIDER_FLOAT, 0.28, 0.0, 0.60, 0.01)
+
+__DEVICE__ int _clamp_idx(int v, int lo, int hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+__DEVICE__ float _di_luma(float r, float g, float b) {
+    // DWG approximate luminance weights
+    return 0.274118f * r + 0.673192f * g + 0.052690f * b;
+}
+
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, __TEXTURE__ p_TexR, __TEXTURE__ p_TexG, __TEXTURE__ p_TexB) {
+    float r0 = _tex2D(p_TexR, p_X, p_Y);
+    float g0 = _tex2D(p_TexG, p_X, p_Y);
+    float b0 = _tex2D(p_TexB, p_X, p_Y);
+
+    if (p_strength <= 0.001f) {
+        return make_float3(r0, g0, b0);
+    }
+
+    // Resolution-normalized radius (reference 1920px width)
+    float res_scale = _fmaxf(0.5f, (float)p_Width / 1920.0f);
+    float rad = p_radius * res_scale;
+
+    // 12-tap multi-ring highlight energy accumulator
+    float accum_hi = 0.0f;
+    float weight_sum = 0.0f;
+
+    int offsets_x[12] = { 1, -1, 0, 0, 1, -1, 1, -1, 2, -2, 0, 0 };
+    int offsets_y[12] = { 0, 0, 1, -1, 1, 1, -1, -1, 0, 0, 2, -2 };
+    float ring_w[12]  = { 1.0f, 1.0f, 1.0f, 1.0f, 0.7f, 0.7f, 0.7f, 0.7f, 0.45f, 0.45f, 0.45f, 0.45f };
+
+    for (int i = 0; i < 12; i++) {
+        int sx = _clamp_idx(p_X + (int)((float)offsets_x[i] * rad), 0, p_Width - 1);
+        int sy = _clamp_idx(p_Y + (int)((float)offsets_y[i] * rad), 0, p_Height - 1);
+        float sr = _tex2D(p_TexR, sx, sy);
+        float sg = _tex2D(p_TexG, sx, sy);
+        float sb = _tex2D(p_TexB, sx, sy);
+
+        float sluma = _di_luma(sr, sg, sb);
+        float excess = _fmaxf(0.0f, sluma - p_threshold) / _fmaxf(0.05f, 1.0f - p_threshold);
+        accum_hi += excess * ring_w[i];
+        weight_sum += ring_w[i];
+    }
+
+    float halo = accum_hi / _fmaxf(0.001f, weight_sum);
+
+    // Attenuate inside already-bright highlight core so bleed wraps predominantly into darker edges
+    float center_luma = _di_luma(r0, g0, b0);
+    float edge_receive = 1.0f - _clampf((center_luma - p_threshold) * 2.2f, 0.0f, 0.85f);
+    float amt = halo * p_strength * 0.22f * edge_receive;
+
+    // Film emulsion back-scatter: primary red layer, subtle green/amber secondary
+    float out_r = r0 + amt;
+    float out_g = g0 + amt * p_amber;
+    float out_b = b0 + amt * 0.03f;
+
+    return make_float3(out_r, out_g, out_b);
+}

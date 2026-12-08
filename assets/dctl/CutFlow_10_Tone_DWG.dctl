@@ -1,0 +1,81 @@
+// ============================================================================
+// CutFlow_10_Tone_DWG.dctl
+// Node 10: Photographic Tone Recovery (Highlights, Shadows, Whites, Blacks, Vibrance)
+// Calibrated for DaVinci Wide Gamut / DaVinci Intermediate:
+//   DI Black (0%)       = 0.027406
+//   DI Middle Gray 18%  = 0.336043
+//   DI Diffuse White    = 0.513047
+// Preserves super-highlights (> 0.513) without hard [0..1] clipping.
+// ============================================================================
+
+DEFINE_UI_PARAMS(p_highlights, Highlights, DCTLUI_SLIDER_FLOAT, 0.0, -100.0, 100.0, 0.5)
+DEFINE_UI_PARAMS(p_shadows, Shadows, DCTLUI_SLIDER_FLOAT, 0.0, -100.0, 100.0, 0.5)
+DEFINE_UI_PARAMS(p_whites, Whites, DCTLUI_SLIDER_FLOAT, 0.0, -100.0, 100.0, 0.5)
+DEFINE_UI_PARAMS(p_blacks, Blacks, DCTLUI_SLIDER_FLOAT, 0.0, -100.0, 100.0, 0.5)
+DEFINE_UI_PARAMS(p_vibrance, Vibrance, DCTLUI_SLIDER_FLOAT, 0.0, -100.0, 100.0, 0.5)
+
+__DEVICE__ float _smooth01(float x) {
+    float t = _clampf(x, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B) {
+    const float DI_MID   = 0.336043f;
+    const float DI_WHITE = 0.513047f;
+
+    float hi  = p_highlights / 100.0f;
+    float sh  = p_shadows    / 100.0f;
+    float wht = p_whites     / 100.0f;
+    float blk = p_blacks     / 100.0f;
+    float vib = p_vibrance   / 100.0f;
+
+    float luma = 0.274118f * p_R + 0.673192f * p_G + 0.052690f * p_B;
+
+    // Zone masks calibrated to DaVinci Intermediate log curve
+    // Shadows peak between 0.08 and DI_MID (0.336)
+    float sh_up   = _smooth01((luma - 0.03f) / 0.16f);
+    float sh_down = 1.0f - _smooth01((luma - 0.18f) / (DI_MID - 0.10f));
+    float shadow_mask = sh_up * sh_down;
+
+    // Blacks focus below 0.22
+    float black_mask = 1.0f - _smooth01((luma - 0.02f) / 0.22f);
+
+    // Highlights span above DI_MID (0.336) through DI_WHITE (0.513) and roll off gently
+    float hi_up   = _smooth01((luma - (DI_MID - 0.04f)) / 0.22f);
+    float hi_down = 1.0f - 0.45f * _smooth01((luma - DI_WHITE) / 0.35f);
+    float highlight_mask = hi_up * hi_down;
+
+    // Whites target upper diffuse white & specular shoulder (> 0.44)
+    float white_mask = _smooth01((luma - 0.42f) / 0.28f);
+
+    float delta_l = (sh  * 0.14f * shadow_mask) +
+                    (hi  * 0.16f * highlight_mask) +
+                    (blk * 0.09f * black_mask) +
+                    (wht * 0.12f * white_mask);
+
+    // Proportional ratio adjustment preserves chromatic saturation better than flat RGB offset
+    float safe_l = _fmaxf(0.04f, luma);
+    float target_l = _fmaxf(0.0f, luma + delta_l);
+    float ratio = target_l / safe_l;
+
+    // Blend between ratio scaling and gentle additive lift near deep black
+    float deep_blend = _smooth01(luma / 0.10f);
+    float r1 = deep_blend * (p_R * ratio) + (1.0f - deep_blend) * (p_R + delta_l);
+    float g1 = deep_blend * (p_G * ratio) + (1.0f - deep_blend) * (p_G + delta_l);
+    float b1 = deep_blend * (p_B * ratio) + (1.0f - deep_blend) * (p_B + delta_l);
+
+    // Perceptual Vibrance (boosts low-saturation colors while protecting saturated skin/primaries)
+    if (_fabs(vib) > 0.001f) {
+        float max_c = _fmaxf(r1, _fmaxf(g1, b1));
+        float min_c = _fminf(r1, _fminf(g1, b1));
+        float sat = _clampf((max_c - min_c) * 2.5f, 0.0f, 1.0f);
+        float vib_gain = 1.0f + vib * 0.65f * (1.0f - sat);
+
+        float nl = 0.274118f * r1 + 0.673192f * g1 + 0.052690f * b1;
+        r1 = nl + (r1 - nl) * vib_gain;
+        g1 = nl + (g1 - nl) * vib_gain;
+        b1 = nl + (b1 - nl) * vib_gain;
+    }
+
+    return make_float3(r1, g1, b1);
+}
