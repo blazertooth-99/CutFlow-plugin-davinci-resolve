@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.3.1 - Beginner-Friendly Darkroom Console UI (Fusion UIManager)
+CutFlow Studio v1.3.2 - Beginner-Friendly Darkroom Console UI (Fusion UIManager)
 
-Upgrades in v1.3.1:
+Upgrades in v1.3.2:
 - Explicit native DaVinci Resolve choice: `Photo Album` (creates genuine `Sm2MpPhotoAlbumClip`
   with stacked-photos icon via Resolve's native Photo Album workflow, NEVER a Timeline!) vs
   `Timeline` (creates standard DaVinci Resolve Timeline).
@@ -188,7 +188,7 @@ ALERT_PREFIX = {
 
 
 class CutFlowPanelApp:
-    """CutFlow Studio v1.3.1 Beginner-Friendly Darkroom Console Controller."""
+    """CutFlow Studio v1.3.2 Beginner-Friendly Darkroom Console Controller."""
 
     def __init__(self, resolve_obj, fusion_obj, bmd_obj):
         ensure_runtime_dirs()
@@ -1076,6 +1076,13 @@ class CutFlowPanelApp:
         self._reset_before_after_ui_button()
 
         clip = ctx["clip"]
+        if not clip and not initial and not silent and ctx.get("existing_album_names"):
+            # User clicked 'Muat' after manually creating a Photo Album -> open/activate it automatically!
+            if self.bridge.activate_existing_photo_album(switch_page=True):
+                ctx = self.bridge.inspect_media_context()
+                self._update_header_badges(ctx)
+                clip = ctx["clip"]
+
         if not clip:
             self._active_clip_uid = "no_clip"
             if not initial and not silent:
@@ -1328,6 +1335,17 @@ class CutFlowPanelApp:
     # Action Event Handlers
     # --------------------------------------------------------------------------
     def on_sync_media(self, ev):
+        """Crash-safe wrapper: any exception is reported in the status bar instead of closing the plugin."""
+        try:
+            self._on_sync_media_impl(ev)
+        except Exception as exc:
+            try:
+                self._updating_ui = False
+                self.notify("ERROR", f"Gagal membuat Photo Album/Timeline: {exc}")
+            except Exception:
+                pass
+
+    def _on_sync_media_impl(self, ev):
         mode = self._selected_sync_target_mode()
         typed_name = self.itm["EdtAlbumName"].Text.strip()
 

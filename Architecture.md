@@ -1,4 +1,4 @@
-# CutFlow Studio v1.3.1 - Technical Architecture
+# CutFlow Studio v1.3.2 - Technical Architecture
 
 > **Target Platform:** DaVinci Resolve 21 Studio (Windows & macOS, Official Blackmagic Design Installer - Non-App Store)  
 > **Supported Surfaces:** Photo Page (*Photo Album*) & Color Page (*Video Timeline*), PowerGrade Builder, & Post-Production  
@@ -8,7 +8,7 @@
 
 ## 1. Architectural Overview
 
-**CutFlow Studio v1.3.1** dirancang dengan arsitektur **Modular Hybrid** untuk DaVinci Resolve 21 Studio:
+**CutFlow Studio v1.3.2** dirancang dengan arsitektur **Modular Hybrid** untuk DaVinci Resolve 21 Studio:
 1. **Beginner-Friendly Darkroom Console UI (`Python 3 + Native Fusion UIManager`):** Berjalan langsung di dalam proses DaVinci Resolve 21 Studio (`405 x 455 px`, minimum `368 x 420 px`) dalam 5 tab sederhana (`Setup`, `Dasar`, `Warna`, `LUT`, `Batch`) lengkap dengan sakelar `Before/After` dan `Restore` ala *Pocket Grade / CopyCat*.
 2. **True Native `Photo Album` (`Sm2MpPhotoAlbumClip`) vs `Timeline` (`Sm2Timeline`) Engine (`src/core/photo_album_driver.py`):** Memisahkan secara murni pembuatan **Photo Album asli** (melalui API `PhotoAlbum` Resolve 21.1+ atau driver Qt5 Windows UI Automation `Create New Photo Album Using Selected Clips...` -> `UiPhotoNewPhotoAlbumDlg` / `Add Photo(s) to Album` tanpa pernah memanggil `CreateEmptyTimeline` atau `AddSubFolder`) dari pembuatan **Timeline**.
 3. **Native Pure-Python 12-Node `.drx` Generator (`src/color_engine/drx_builder.py`):** Menghasilkan struktur XML + Zstd Protobuf `.drx` asli Resolve 21 yang menanamkan **Node Label (`F6`)** di seluruh 12 node serta efek native **ResolveFX `Color Space Transform` (`com.blackmagicdesign.resolvefx.colorspacetransformv2`)** dengan *keyed instance string* `OfxImageEffectContextFilter_<clipVersionDbId>_<nodeId>` pada **Node 01 (`CST IN`)** dan **Node 11 (`CST OUT`)**.

@@ -4,6 +4,24 @@ Seluruh perubahan penting, perbaikan bug, pembaruan mesin warna, dan perombakan 
 
 ---
 
+## [1.3.2] - 2026-12-10
+
+### Ringkasan Rilis (`CutFlow Studio v1.3.2` - Crash-Free Native Photo Album Automation for Thumbnail & List View)
+Rilis perbaikan kritis `v1.3.2` mengatasi bug *force close* / menghilangnya jendela plugin ketika menekan **`+ Photo Album`**, menambahkan dukungan penuh mode **Thumbnail View** (`mediaPoolClipThumbViewWidget`) maupun **List View** (`mediaPoolClipView`), serta mengotomasi penuh alur manual pembuatan & pembukaan **Photo Album** asli DaVinci Resolve 21 hingga langsung siap di-grading.
+
+### Fixed & Improved (Perbaikan Kritis `v1.3.2`)
+- **Perbaikan Force Close / Jendela Plugin Menghilang saat `+ Photo Album` (`src/core/photo_album_driver.py`, `src/ui/panel_app.py`):**
+  - Menghapus total penggeseran jendela ke koordinat luar layar (`x = -3200`) yang sebelumnya membuat panel CutFlow tampak menghilang / *force close* saat mencari Media Pool.
+  - Menghapus seluruh pengiriman tombol `VK_ESCAPE` agar tidak pernah memicu `QDialog::reject()` yang menutup paksa jendela `UIManager` CutFlow di dalam DaVinci Resolve.
+  - Menambahkan deklarasi eksplisit `argtypes` / `restype` 64-bit pada seluruh pemanggilan Win32 & COM `ctypes` serta pembungkus *crash-safe* pada `on_sync_media` dan `ResolveBridge`.
+- **Dukungan Penuh Media Pool Thumbnail View & List View + Seleksi Foto Otomatis (`src/core/photo_album_driver.py`):**
+  - Mendeteksi seluruh mode tampilan Media Pool DaVinci Resolve 21: **Thumbnail / Filmstrip View** (`mediaPoolClipThumbViewWidget`), **List / Metadata View** (`mediaPoolClipView`), serta `frameClipViewContainer` (`UiQMediaPoolClipViewContainer`).
+  - Mengimplementasikan alur identik dengan flow manual DaVinci Resolve: menyeleksi foto di bin secara otomatis bila pengguna belum menyeleksi foto (`mp.SetSelectedClip` + `Ctrl+A` atau `Shift+Arrow` terverifikasi via `mp.GetSelectedClips()`), klik kanan tepat pada thumbnail foto terpilih -> **`Create New Photo Album Using Selected Clips...`** -> mengisi nama pada dialog **`New Photo Album`** (`UiPhotoNewPhotoAlbumDlg`) -> menekan **`Create`**.
+- **Pembukaan & Aktivasi Otomatis Photo Album Siap Grading (`src/core/resolve_bridge.py`, `src/ui/panel_app.py`):**
+  - Setelah `Photo Album` dibuat (atau saat menekan tombol **`Muat`** setelah membuat Photo Album secara manual di Media Page), CutFlow otomatis membuka/mengaktifkan `Photo Album` (`Open Album`), membaca klip foto pertama (`GetCurrentVideoItem` + fallback `GetItemListInTrack`), dan berpindah ke tampilan grading sehingga foto langsung siap dipasang **12-Node CST Berlabel**, **Copy Warna Referensi**, dan **101 LUT `CutFlow_xxxxxx`**.
+
+---
+
 ## [1.3.1] - 2026-12-10
 
 ### Ringkasan Rilis (`CutFlow Studio v1.3.1` - True Native DaVinci Resolve `Photo Album` vs `Timeline` Separation)

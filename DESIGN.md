@@ -1,4 +1,4 @@
-# CutFlow Studio v1.3.1 - Design Direction (`DESIGN.md`)
+# CutFlow Studio v1.3.2 - Design Direction (`DESIGN.md`)
 
 ## Identity & Design Read
 Reading this as: compact floating color-grading utility console for DaVinci Resolve 21 Studio colorists and photographers, in a neutral darkroom instrument style, dial `ENERGY 1 / RHYTHM 2 / MOTION 1`.

@@ -4,6 +4,17 @@ Catatan teknis proses perancangan, audit aset, verifikasi mesin warna, bundling,
 
 ---
 
+## Build Entry `#006` - `CutFlow Studio v1.3.2` (2026-12-10 +07:00)
+
+### 1. Perbaikan Kritis Force Close & Dukungan Penuh Thumbnail View pada `Add Photo Album`
+1. **Analisis Forensik Video Demo (`Video_Project_2.mp4`), `Resolve.exe`, & `davinci_resolve.log`:**
+   - Mengidentifikasi bahwa mode default Media Pool (**Thumbnail View**) di DaVinci Resolve `21.0.4.0005` memakai widget `mediaPoolClipThumbViewWidget` di dalam `UiQMediaPoolClipViewContainer` (`frameClipViewContainer`), sedangkan `mediaPoolClipView` (List View) dalam keadaan tersembunyi (`is_offscreen=True`).
+   - Menghapus `_NudgeCutFlowGuard` yang menggeser jendela ke `x = -3200` (penyebab jendela plugin menghilang dari layar) serta menghapus seluruh pengiriman `VK_ESCAPE` (penyebab `QDialog::reject()` menutup paksa jendela `UIManager` CutFlow).
+2. **Implementasi Flow Manual Add Photo Album + Aktivasi Grading Otomatis:**
+   - Menambahkan deteksi multi-view (`mediaPoolClipThumbViewWidget`, `mediaPoolClipView`, `mediaPoolClipThumbViewFrame`, `frameClipViewContainer`), seleksi foto otomatis (`mp.SetSelectedClip` + `Ctrl+A` / `Shift+Arrow` terverifikasi via `mp.GetSelectedClips()`), eksekusi `Create New Photo Album Using Selected Clips...` -> `UiPhotoNewPhotoAlbumDlg` -> `Create`, serta pembukaan `Open Album` otomatis dan fallback `GetItemListInTrack("video", 1)[0]` agar foto di dalam Photo Album langsung aktif untuk grading (baik lewat `+ Photo Album` maupun tombol `Muat`).
+
+---
+
 ## Build Entry `#005` - `CutFlow Studio v1.3.1` (2026-12-10 +07:00)
 
 ### 1. Perbaikan Pemisahan Asli `Photo Album` vs `Timeline` di DaVinci Resolve 21

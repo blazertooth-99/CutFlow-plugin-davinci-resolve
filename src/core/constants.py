@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.3.1 - Constants, 12-Node Atomic Labels, Camera CST Profiles & DaVinci Scales
+CutFlow Studio v1.3.2 - Constants, 12-Node Atomic Labels, Camera CST Profiles & DaVinci Scales
 """
 
 import os
@@ -9,7 +9,7 @@ import platform
 import tempfile
 
 PLUGIN_NAME = "CutFlow Studio"
-PLUGIN_VERSION = "1.3.1"
+PLUGIN_VERSION = "1.3.2"
 METADATA_STATE_KEY = "CutFlow_State_v1"
 
 # ==============================================================================

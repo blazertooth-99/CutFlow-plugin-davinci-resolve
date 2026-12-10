@@ -1,16 +1,17 @@
 # CutFlow Studio - Feature & Update Tracker
 
-Dokumen pelacak status pembangunan fitur **CutFlow Studio** hingga versi **`v1.3.1`**.
+Dokumen pelacak status pembangunan fitur **CutFlow Studio** hingga versi **`v1.3.2`**.
 
 ---
 
 ## Status Legenda
-- `[x]` **Implemented (`v1.3.1`)** - Sudah dibangun di repositori, terbundel dalam `dist/CutFlow_Panel.py`, teruji otomatis, dan terpasang ke DaVinci Resolve 21 Studio
+- `[x]` **Implemented (`v1.3.2`)** - Sudah dibangun di repositori, terbundel dalam `dist/CutFlow_Panel.py`, teruji otomatis, dan terpasang ke DaVinci Resolve 21 Studio
 - `[ ]` **Planned (`v1.4.0+`)** - Dijadwalkan untuk iterasi pengembangan berikutnya
 
 ---
 
 ## 1. Core Pipeline, True Native Photo Album vs Timeline & Native CST `.drx` Generator
+- [x] **Crash-Free Photo Album Automation di Thumbnail & List View (`v1.3.2`):** Bebas *force close* (tanpa `VK_ESCAPE` pada `QDialog` dan tanpa geser jendela ke luar layar `-3200`), mendukung `mediaPoolClipThumbViewWidget` (Thumbnail View) & `mediaPoolClipView` (List View), seleksi foto otomatis bila belum diseleksi, serta aktivasi/pembukaan `Open Album` otomatis hingga langsung siap grading
 - [x] **True Native DaVinci Resolve `Photo Album` vs `Timeline` (`v1.3.1`):** Pilihan eksplisit **`Photo Album`** (`+ Photo Album` / `+ Tambah Foto` yang menghasilkan objek `Sm2MpPhotoAlbumClip` asli berikon tumpukan foto via `Create New Photo Album Using Selected Clips...` / `Add Photo(s) to Album`, bukan Timeline) dan **`Timeline`** (`+ Timeline` yang menghasilkan `Sm2Timeline` standar)
 - [x] **Native ResolveFX `CST IN` (Node 01) & `CST OUT` (Node 11) (`v1.3.0`):** Generator `.drx` murni Python (`drx_builder.py`) memasang efek asli `com.blackmagicdesign.resolvefx.colorspacetransformv2` untuk 10 profil kamera dan 3 profil output tanpa `Alt+S` manual
 - [x] **Node Label Otomatis di Seluruh 12 Node (`v1.3.0`):** Menampilkan label jelas (`CST IN`, `DENOISE (NR)`, `WHITE BALANCE`, `EXPOSURE`, `CONTRAST`, `SATURATION`, `HALATION`, `GLOW`, `HSL COLOR`, `TONE`, `CST OUT`, `CREATIVE LUT`) langsung pada Node Graph DaVinci Resolve

@@ -1,4 +1,4 @@
-# CutFlow Studio v1.3.1 - Plugin Color Grading 12-Node CST, Native Photo Album & CopyCat Preset untuk DaVinci Resolve 21 Studio
+# CutFlow Studio v1.3.2 - Plugin Color Grading 12-Node CST, Native Photo Album & CopyCat Preset untuk DaVinci Resolve 21 Studio
 
 **CutFlow Studio** adalah plugin konsol *color grading*, *Photo Album workflow*, dan *CopyCat reference matcher* berbasis **12-Node Berlabel + Native ResolveFX Color Space Transform (CST)** untuk **DaVinci Resolve 21 Studio** (Windows & macOS, mendukung **Photo Page / Photo Album** maupun **Color Page / Video Timeline**).
 
@@ -6,7 +6,7 @@ CutFlow merakit otomatis struktur **12-Node DaVinci Wide Gamut** lengkap dengan 
 
 ---
 
-## Fitur Utama CutFlow Studio `v1.3.1`
+## Fitur Utama CutFlow Studio `v1.3.2`
 
 1. **Native ResolveFX `CST IN` & `CST OUT` + Label 12-Node Otomatis (Tanpa `Alt+S` Manual):**
    - Generator `.drx` murni Python (`drx_builder.py`) langsung memasang efek asli **ResolveFX `Color Space Transform`** di **Node 01 (`CST IN`)** dan **Node 11 (`CST OUT`)**, **Motion Effects Spatial NR** di **Node 02 (`DENOISE (NR)`)**, **ResolveFX Halation** di **Node 07 (`HALATION`)**, serta **ResolveFX Glow** di **Node 08 (`GLOW`)**.

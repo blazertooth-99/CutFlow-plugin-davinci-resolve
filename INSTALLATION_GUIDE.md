@@ -1,4 +1,4 @@
-# Panduan Penggunaan & Instalasi CutFlow Studio v1.3.1 (DaVinci Resolve 21 Studio)
+# Panduan Penggunaan & Instalasi CutFlow Studio v1.3.2 (DaVinci Resolve 21 Studio)
 
 ---
 
@@ -15,8 +15,8 @@ python -m pip install numpy pillow
 python tools/install_resolve21.py
 ```
 
-Installer `v1.3.1` otomatis menyiapkan:
-- **Script Panel (`v1.3.1`):** `Workspace -> Scripts -> Utility -> CutFlow_Panel` dan `Scripts -> Color -> CutFlow_Panel`.
+Installer `v1.3.2` otomatis menyiapkan:
+- **Script Panel (`v1.3.2`):** `Workspace -> Scripts -> Utility -> CutFlow_Panel` dan `Scripts -> Color -> CutFlow_Panel`.
 - **3 Master `.drx` Berlabel + Native ResolveFX CST:** `~/CutFlow_Studio/Master_Templates/` (serta generator `.drx` dinamis untuk 10 profil kamera).
 - **101 Koleksi `CutFlow_xxxxxx.cube` (13 Kategori):** `Support/LUT/CutFlow/` (otomatis membersihkan nama file LUT versi lama agar tidak duplikat).
 - **System LUTs & 3 Shader DCTL:** `Support/LUT/CutFlow_System/` dan `Support/LUT/CutFlow_DCTL/`.

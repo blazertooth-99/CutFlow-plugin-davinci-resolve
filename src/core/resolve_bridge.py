@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.3.1 - DaVinci Resolve 21 Studio API Bridge
-Upgrades in v1.3.1:
+CutFlow Studio v1.3.2 - DaVinci Resolve 21 Studio API Bridge
+Upgrades in v1.3.2:
 - Genuine DaVinci Resolve `Photo Album` (`Sm2MpPhotoAlbumClip`) creation & `Add Photo(s) to Album`
   via native PhotoAlbum API + Qt Windows UI Automation driver (`photo_album_driver.py`) —
   NEVER creates a Timeline when user chooses Photo Album!
@@ -500,6 +500,13 @@ class ResolveBridge:
                         clip = sel[0]
                 except Exception:
                     pass
+            if clip is None and hasattr(timeline, "GetItemListInTrack"):
+                try:
+                    track_items = timeline.GetItemListInTrack("video", 1) or []
+                    if track_items:
+                        clip = track_items[0]
+                except Exception:
+                    pass
         if clip is not None:
             return project, timeline, clip
 
@@ -880,6 +887,29 @@ class ResolveBridge:
 
         is_existing_target = bool(add_to_existing and clean_name in existing_albums)
 
+        # If targeting an existing Photo Album that is ALREADY the active sequence and already contains all candidate photos,
+        # skip context-menu automation and simply switch to grading page so the user can grade immediately!
+        if is_existing_target and ctx["timeline"]:
+            try:
+                cur_seq_name = (ctx["timeline"].GetName() or "").strip()
+            except Exception:
+                cur_seq_name = ""
+            if cur_seq_name == clean_name:
+                existing_ids = self._get_timeline_media_ids(ctx["timeline"])
+                new_only = [it for it in photo_candidates if self._get_mp_media_id(it) not in existing_ids]
+                if not new_only:
+                    if switch_page:
+                        target_page = "color" if ctx["page"] == "color" else "photo"
+                        try:
+                            if self.resolve.GetCurrentPage() != target_page:
+                                self.resolve.OpenPage(target_page)
+                        except Exception:
+                            pass
+                    _, _, active_clip = self.get_project_timeline_clip()
+                    return True, f"Photo Album '{clean_name}' siap digrading.", active_clip
+                photo_candidates = new_only
+                used_selection = False
+
         # Guard: prevent name collision with an existing Video Timeline of the same name
         tl_names = self._get_all_sm2timeline_names(project)
         if clean_name in tl_names and not is_existing_target:
@@ -911,21 +941,24 @@ class ResolveBridge:
 
         # Step 3B: Drive DaVinci Resolve 21's native Photo Album UI (`Create New Photo Album Using Selected Clips...`
         #          / `Add Photo(s) to Album`) -> creates genuine `Sm2MpPhotoAlbumClip` (NEVER a Timeline!)
-        if platform.system() == "Windows":
-            ok_uia, msg_uia = create_or_append_photo_album_win_uia(
-                self.resolve,
-                project,
-                mp,
-                album_name=clean_name,
-                photo_items=photo_candidates,
-                is_existing_album=is_existing_target,
-                user_had_selection=used_selection,
-                album_checker_fn=lambda it: self.is_photo_album_mp_item(it, project=project, known_timeline_names=tl_names),
-            )
-        elif platform.system() == "Darwin":
-            ok_uia, msg_uia = create_photo_album_macos_applescript(clean_name)
-        else:
-            ok_uia, msg_uia = False, "Pembuatan Photo Album otomatis belum didukung di sistem operasi ini."
+        try:
+            if platform.system() == "Windows":
+                ok_uia, msg_uia = create_or_append_photo_album_win_uia(
+                    self.resolve,
+                    project,
+                    mp,
+                    album_name=clean_name,
+                    photo_items=photo_candidates,
+                    is_existing_album=is_existing_target,
+                    user_had_selection=used_selection,
+                    album_checker_fn=lambda it: self.is_photo_album_mp_item(it, project=project, known_timeline_names=tl_names),
+                )
+            elif platform.system() == "Darwin":
+                ok_uia, msg_uia = create_photo_album_macos_applescript(clean_name)
+            else:
+                ok_uia, msg_uia = False, "Pembuatan Photo Album otomatis belum didukung di sistem operasi ini."
+        except Exception as exc:  # never let automation errors crash the CutFlow UI loop
+            ok_uia, msg_uia = False, f"Automasi Photo Album gagal: {exc}"
 
         if not ok_uia:
             return False, msg_uia, None
@@ -938,8 +971,45 @@ class ResolveBridge:
             except Exception:
                 pass
 
-        _, _, active_clip = self.get_project_timeline_clip()
+        _, container, active_clip = self.get_project_timeline_clip()
+        container_name = ""
+        try:
+            container_name = (container.GetName() or "").strip() if container else ""
+        except Exception:
+            container_name = ""
+        if (active_clip is None or container_name != clean_name) and platform.system() == "Windows":
+            # Photo Album exists but is not yet the active sequence -> open it so grading works immediately
+            try:
+                open_existing_photo_album_win_uia(self.resolve, project, mp, clean_name)
+            except Exception:
+                pass
+            _, _, active_clip = self.get_project_timeline_clip()
+
         return True, msg_uia, active_clip
+
+    def activate_existing_photo_album(self, album_name="", switch_page=True):
+        """Open/activate an existing Photo Album in Media Pool (e.g. when user created one manually and clicked 'Muat')."""
+        ctx = self.inspect_media_context()
+        project = ctx["project"]
+        mp = project.GetMediaPool() if project else None
+        if not project or not mp:
+            return False
+        existing = list(ctx.get("existing_album_names") or [])
+        target_name = str(album_name or "").strip() or (existing[-1] if existing else "")
+        if not target_name:
+            return False
+        if platform.system() == "Windows":
+            try:
+                open_existing_photo_album_win_uia(self.resolve, project, mp, target_name)
+            except Exception:
+                pass
+        if switch_page and ctx.get("page") not in ("photo", "color"):
+            try:
+                self.resolve.OpenPage("photo")
+            except Exception:
+                pass
+        _, _, clip = self.get_project_timeline_clip()
+        return clip is not None
 
     def create_or_sync_video_timeline(self, timeline_name="", switch_page=True):
         """Create or append selected/imported video clips to a Video Timeline (no folder created)."""

@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.3.1 - Automated Installer for DaVinci Resolve 21 Studio (Windows & macOS)
+CutFlow Studio v1.3.2 - Automated Installer for DaVinci Resolve 21 Studio (Windows & macOS)
 1. Builds dist/CutFlow_Panel.py (8 modules including Native Photo Album Driver, DRX CST Builder & CopyCat UI)
 2. Pre-generates 3 labeled Master .drx templates with real ResolveFX CST IN (Node 01) & CST OUT (Node 11)
 3. Pre-bakes System Color Science .cube LUTs & deploys 3 DWG DCTL shaders
@@ -73,7 +73,7 @@ def try_copy_file(src, dst_dir, filename=None):
 
 def run_installation():
     report = {
-        "version": "1.3.1",
+        "version": "1.3.2",
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "python_executable": sys.executable,
         "python_version": sys.version.split()[0],
@@ -93,7 +93,7 @@ def run_installation():
     }
 
     print("=" * 76)
-    print(" CutFlow Studio v1.3.1 - DaVinci Resolve 21 Studio Automated Installer")
+    print(" CutFlow Studio v1.3.2 - DaVinci Resolve 21 Studio Automated Installer")
     print("=" * 76)
 
     # 1. Bundle dist/CutFlow_Panel.py
