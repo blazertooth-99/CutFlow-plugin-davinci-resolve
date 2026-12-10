@@ -1,4 +1,4 @@
-# Panduan Penggunaan & Instalasi CutFlow Studio v1.2.0 (DaVinci Resolve 21 Studio)
+# Panduan Penggunaan & Instalasi CutFlow Studio v1.3.1 (DaVinci Resolve 21 Studio)
 
 ---
 
@@ -15,51 +15,47 @@ python -m pip install numpy pillow
 python tools/install_resolve21.py
 ```
 
-Installer `v1.2.0` otomatis menyalin:
-- **Script Panel (`v1.2.0`):** `Workspace -> Scripts -> Utility -> CutFlow_Panel` dan `Scripts -> Color -> CutFlow_Panel`.
-- **11 System Color Science LUTs (`v1.2.0` BT.1886):** `Support/LUT/CutFlow_System/` (`CST_IN` 7 kamera ke DWG, `CST_OUT` DWG ke Rec.709 & sRGB, serta kurva `Halation N07` & `Soft Glow N08`).
-- **101 Built-in `LUT CutFlow` (13 Kategori) & 3 Shader DCTL:** `Support/LUT/CutFlow/` dan `Support/LUT/CutFlow_DCTL/`.
+Installer `v1.3.1` otomatis menyiapkan:
+- **Script Panel (`v1.3.1`):** `Workspace -> Scripts -> Utility -> CutFlow_Panel` dan `Scripts -> Color -> CutFlow_Panel`.
+- **3 Master `.drx` Berlabel + Native ResolveFX CST:** `~/CutFlow_Studio/Master_Templates/` (serta generator `.drx` dinamis untuk 10 profil kamera).
+- **101 Koleksi `CutFlow_xxxxxx.cube` (13 Kategori):** `Support/LUT/CutFlow/` (otomatis membersihkan nama file LUT versi lama agar tidak duplikat).
+- **System LUTs & 3 Shader DCTL:** `Support/LUT/CutFlow_System/` dan `Support/LUT/CutFlow_DCTL/`.
 
-> **Catatan:** Jika DaVinci Resolve sedang terbuka saat instalasi dijalankan, restart Resolve satu kali atau buka **Project Settings -> Color Management -> Lookup Tables -> `Update Lists`** agar LUT baru langsung terbaca.
-
----
-
-## 2. Cara Menggunakan Dual Sync: Photo Album vs Video Timeline
-
-Di bagian atas jendela `CutFlow Studio v1.2.0`, pilih target container pada dropdown sebelah tombol **`Sync`**:
-1. **`Photo Album`:**
-   - Mengambil foto-foto still (`JPG / PNG / ARW / CR3 / DNG / RAF / NEF / HEIC / TIF`) di folder Media Pool aktif.
-   - Membuat atau memperbarui **Photo Album** (`CutFlow Album - <NamaFolder>` menggunakan API native `PhotoAlbum` Resolve 21 bila tersedia, *Photo Album Bin*, serta *1-Frame Still Strip* agar tiap foto bernavigasi per-frame, bukan klip video 5 detik) dan otomatis memilih template output **`02 Photo Album (DWG -> sRGB 2.2)`**.
-2. **`Video Timeline`:**
-   - Mengambil klip media/video di folder atau seleksi aktif, membuat atau memperbarui **`CutFlow Timeline - <NamaFolder>`**, dan membuka **Color Page**.
-3. **`Album + Timeline`:**
-   - Membangun/memperbarui Photo Album sekaligus Video Timeline dalam satu klik.
+> **Tips:** Bila DaVinci Resolve sedang menyala saat instalasi dijalankan, buka **Project Settings -> Color Management -> Lookup Tables -> `Update Lists`** (atau restart Resolve 1x) agar daftar LUT `CutFlow_xxxxxx` langsung terbaca.
 
 ---
 
-## 3. Cara Menyimpan 5 Template Dasar 12-Node (`.drx`) Otomatis (Cukup 1x)
+## 2. Memilih Tambah `Photo Album` Asli vs `Timeline` (Sesuai DaVinci Resolve)
 
-1. Buka 1 klip apa saja di **Color Page**, tekan **`Alt + S` sebanyak 11 kali** hingga terbentuk **12 Serial Node** (`01` s/d `12`).
-2. Buka **Workspace -> Scripts -> Utility -> CutFlow_Panel**.
-3. Pada tab **`Setup`**, klik **`Simpan .drx`** (atau langsung klik **`Terapkan 12-Node`**).
-4. CutFlow otomatis menyimpan ke-5 Master Template `.drx` ke folder `~/CutFlow_Studio/Master_Templates/` (tombol berubah menjadi `Simpan .drx (5/5)`).
-5. Mulai klip/foto ke-2 dan seterusnya, cukup klik **`Terapkan 12-Node`** dan seluruh 12 node langsung terbentuk otomatis tanpa menekan `Alt+S` lagi.
+1. **Import** foto atau klip ke **Media Pool**, lalu **Select (pilih)** item yang diinginkan di Media Pool.
+2. Pada bar atas `CutFlow Studio`, pilih jenis container yang ingin dibuat:
+   - **`Photo Album`:** Ketik nama album lalu klik **`+ Photo Album`** untuk membuat objek **Photo Album asli DaVinci Resolve (`Sm2MpPhotoAlbumClip` berikon tumpukan foto, bukan Timeline)**. Jika nama Photo Album sudah ada, tombol otomatis menjadi **`+ Tambah Foto`** (`Add Photo(s) to Album`).
+   - **`Timeline`:** Ketik nama timeline lalu klik **`+ Timeline`** untuk membuat **Timeline** standar DaVinci Resolve (`Create New Timeline Using Selected Clips`).
 
 ---
 
-## 4. Pemetaan 12-Node Atomic (`v1.2.0`)
+## 3. Memasang 12-Node + CST Berlabel (1 Klik, Tanpa `Alt+S`)
 
-| Node | Fungsi | Kontrol di `CutFlow v1.2.0` |
+Di `CutFlow v1.3.0`, Anda **tidak perlu lagi** menekan `Alt + S` 11 kali secara manual:
+1. Pada Tab **`Setup`**, pilih profil **`Kamera`** (misal `Foto Kamera / HP (sRGB)`, `Standar / Non-LOG (Rec.709)`, `Sony (S-Log3 / S-Gamut3.Cine)`, dll.) dan **`Output`** (`Video Standar (Rec.709)`, `Photo Album (Foto sRGB)`, atau `Film Analog`).
+2. Klik **`Pasang 12-Node + CST Berlabel`**.
+3. Seluruh 12 node langsung terbentuk rapi di *Node Graph* lengkap dengan **Node Label** di setiap node serta efek asli **ResolveFX `Color Space Transform`** pada **Node 01 (`CST IN`)** dan **Node 11 (`CST OUT`)**.
+
+---
+
+## 4. Pemetaan Label & Fungsi 12-Node (`v1.3.0`)
+
+| Node | Label di Node Graph | Fungsi & Kontrol di `CutFlow v1.3.0` |
 | :--- | :--- | :--- |
-| **Node 01** | `CST_IN` | Transformasi profil kamera (`Rec.709`, `S-Log3`, `V-Log`, `C-Log2`, `F-Log2`, `D-Log`, `BMD Gen5`) ke **DaVinci Wide Gamut**. |
-| **Node 02** | `NR` | Sakelar `N02 NR` di tab `Tone/HSL` (otomatis bypass saat tombol `60fps: ON` aktif). |
-| **Node 03** | `WB` | Slider + Input Angka `Temp (K)` (`-4000..+4000`) & `Tint` (`-100..+100`) di tab `Primary`. |
-| **Node 04** | `EXPOSURE` | Slider + Input Angka `Exp (EV)` (`-4..+4`) & `Offset` di tab `Primary`. |
-| **Node 05** | `CONTRAST` | Slider + Input Angka `Contrast` (netral `1.000`) & `Pivot` (`0.336` DWG) di tab `Primary`. |
-| **Node 06** | `SATURATION` | Slider + Input Angka `Saturation` (netral standar DaVinci `50.00`) di tab `Primary`. |
-| **Node 07** | `HALATION` | Sakelar `N07 Halation` di tab `Tone/HSL` (dilengkapi fallback kurva bahu hangat & shader DCTL). |
-| **Node 08** | `GLOW` | Sakelar `N08 Glow` di tab `Tone/HSL` (dilengkapi fallback soft highlight lift). |
-| **Node 09** | `8-CH HSL` | Sub-tab `N09 8-Ch HSL` (`Red` s/d `Magenta`: `Hue`, `Sat`, `Lum`, `Skin %`) + auto-ekstraksi Copy Preset. |
-| **Node 10** | `TONE` | Sub-tab `N10 Tone (5)` (`Highlights`, `Shadows`, `Whites`, `Blacks`, `Vibrance`) + tombol **`Bake 4-Zona`**. |
-| **Node 11** | `CST_OUT` | Konversi DWG kembali ke **`Rec.709 BT.1886 Gamma 2.4`** (Video) atau **`sRGB Gamma 2.2`** (Photo Album). |
-| **Node 12** | `CREATIVE_LUT` | Tab `LUT`: katalog **101 Built-in `LUT CutFlow`**, **Top-3 Match** audisi 1-klik, & hasil **Filmic Residual `.cube`**. |
+| **Node 01** | `CST IN` | Efek asli **ResolveFX Color Space Transform**: Kamera -> **DaVinci Wide Gamut / Intermediate**. |
+| **Node 02** | `DENOISE (NR)` | Efek **Spatial Noise Reduction** (centang `Denoise` di Tab `Warna`). |
+| **Node 03** | `WHITE BALANCE` | Slider `Temp (Suhu)` & `Tint (Corak)` di Tab `Dasar`. |
+| **Node 04** | `EXPOSURE` | Slider `Exposure` & `Hitam (Matte)` di Tab `Dasar`. |
+| **Node 05** | `CONTRAST` | Slider `Contrast` (berpusat di Pivot `0.336` DWG) di Tab `Dasar`. |
+| **Node 06** | `SATURATION` | Slider `Saturation` (`50.00` = Netral standar DaVinci) di Tab `Dasar`. |
+| **Node 07** | `HALATION` | Efek asli **ResolveFX Halation** (centang `Halation` di Tab `Warna`). |
+| **Node 08** | `GLOW` | Efek asli **ResolveFX Glow** (centang `Glow` di Tab `Warna`). |
+| **Node 09** | `HSL COLOR` | Sub-tab `8 Warna (HSL)` di Tab `Warna` (otomatis langsung teraplikasi saat digeser). |
+| **Node 10** | `TONE` | Sub-tab `Tone Cahaya` (`Highlights`, `Shadows`, `Whites`, `Blacks`, `Vibrance`). |
+| **Node 11** | `CST OUT` | Efek asli **ResolveFX Color Space Transform**: DWG -> **`Rec.709 2.4`** atau **`Foto sRGB`**. |
+| **Node 12** | `CREATIVE LUT` | Tab `LUT`: koleksi **101 `CutFlow_xxxxxx.cube`**, rekomendasi Copy Preset, & simpan LUT baru. |

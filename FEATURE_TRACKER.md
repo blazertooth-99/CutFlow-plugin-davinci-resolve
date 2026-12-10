@@ -1,20 +1,22 @@
 # CutFlow Studio - Feature & Update Tracker
 
-Dokumen pelacak status pembangunan fitur **CutFlow Studio** hingga versi **`v1.2.0`**.
+Dokumen pelacak status pembangunan fitur **CutFlow Studio** hingga versi **`v1.3.1`**.
 
 ---
 
 ## Status Legenda
-- `[x]` **Implemented (`v1.2.0`)** - Sudah dibangun di repositori, terbundel dalam `dist/CutFlow_Panel.py`, teruji otomatis, dan siap dipakai di DaVinci Resolve 21 Studio
-- `[ ]` **Planned (`v1.3.0+`)** - Dijadwalkan untuk iterasi pengembangan berikutnya
+- `[x]` **Implemented (`v1.3.1`)** - Sudah dibangun di repositori, terbundel dalam `dist/CutFlow_Panel.py`, teruji otomatis, dan terpasang ke DaVinci Resolve 21 Studio
+- `[ ]` **Planned (`v1.4.0+`)** - Dijadwalkan untuk iterasi pengembangan berikutnya
 
 ---
 
-## 1. Core Pipeline, Dual Sync (Photo Album / Video Timeline) & Master Templates
-- [x] Pemetaan indeks baku **12-Node Atomic** (`CST_IN` s/d `CREATIVE_LUT` Post-CST)
-- [x] **Dual Sync Selector (`v1.2.0`):** Pilihan eksplisit **`Photo Album`**, **`Video Timeline`**, atau **`Album + Timeline`** langsung dari header panel
-- [x] **Native Resolve 21 PhotoAlbum + 1-Frame Still Strip (`v1.2.0`):** Mendukung API native `PhotoAlbum` Resolve 21.1+, *Photo Album Bin* Media Pool, dan *1-Frame-Per-Photo Still Strip* (`startFrame=0, endFrame=0`) dengan profil output `sRGB Gamma 2.2`
-- [x] **1-Click `.drx` Base Template Generator (`v1.1.0+`):** Tombol `Simpan .drx` otomatis membuat ke-5 file Master `.drx` via `timeline.GrabStill()` + `ExportStills(..., "drx")`
+## 1. Core Pipeline, True Native Photo Album vs Timeline & Native CST `.drx` Generator
+- [x] **True Native DaVinci Resolve `Photo Album` vs `Timeline` (`v1.3.1`):** Pilihan eksplisit **`Photo Album`** (`+ Photo Album` / `+ Tambah Foto` yang menghasilkan objek `Sm2MpPhotoAlbumClip` asli berikon tumpukan foto via `Create New Photo Album Using Selected Clips...` / `Add Photo(s) to Album`, bukan Timeline) dan **`Timeline`** (`+ Timeline` yang menghasilkan `Sm2Timeline` standar)
+- [x] **Native ResolveFX `CST IN` (Node 01) & `CST OUT` (Node 11) (`v1.3.0`):** Generator `.drx` murni Python (`drx_builder.py`) memasang efek asli `com.blackmagicdesign.resolvefx.colorspacetransformv2` untuk 10 profil kamera dan 3 profil output tanpa `Alt+S` manual
+- [x] **Node Label Otomatis di Seluruh 12 Node (`v1.3.0`):** Menampilkan label jelas (`CST IN`, `DENOISE (NR)`, `WHITE BALANCE`, `EXPOSURE`, `CONTRAST`, `SATURATION`, `HALATION`, `GLOW`, `HSL COLOR`, `TONE`, `CST OUT`, `CREATIVE LUT`) langsung pada Node Graph DaVinci Resolve
+- [x] **Selection-First Workflow tanpa Generate Folder (`v1.3.0` - `v1.3.1`):** Mengikuti flow manual *import foto -> select di Media Pool -> pilih Photo Album atau Timeline -> input nama -> Create / Add* tanpa membuat folder baru di Media Pool
+- [x] **Standarisasi Nama `CutFlow_xxxxxx.cube` (`v1.3.0`):** Seluruh 101 LUT bawaan dan LUT simpanan pengguna memakai awalan `CutFlow_`
+- [x] **Beginner-Friendly UI, Tab 4 (`LUT`) Simple, `Before/After` & `Restore` (`v1.3.0`):** Menu ramah pemula, *live-apply* LUT & 8-Ch HSL, perbandingan `Before/After`, serta `Restore` 1-klik ala *Pocket Grade / CopyCat*
 - [x] **11 Pre-baked System Color Science `.cube` LUTs (`v1.2.0` BT.1886):** `CST_IN` (7 profil kamera ke DWG/DI), `CST_OUT` (`Rec.709 BT.1886 2.4` & `Photo sRGB 2.2` dengan invers matriks 6-desimal presisi), serta fallback kurva `Halation` & `Soft Glow`
 - [x] Auto-deteksi metadata kamera klip (`Camera Type` / `Gamma Notes`) dengan pilihan profil kamera manual
 

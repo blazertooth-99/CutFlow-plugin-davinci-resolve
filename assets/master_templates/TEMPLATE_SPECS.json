@@ -1,60 +1,44 @@
 {
-  "version": "1.0.0",
+  "version": "1.3.1",
   "pipeline_node_count": 12,
   "nodes": [
-    { "index": 1,  "label": "CST_IN",       "role": "Input Color Space Transform -> DaVinci Wide Gamut / Intermediate" },
-    { "index": 2,  "label": "NR",           "role": "Spatial & Temporal Noise Reduction (Default Bypass)" },
-    { "index": 3,  "label": "WB",           "role": "White Balance (Temp & Tint via Per-Node CDL)" },
-    { "index": 4,  "label": "EXPOSURE",     "role": "Linear Exposure EV & Black Offset (Per-Node CDL)" },
-    { "index": 5,  "label": "CONTRAST",     "role": "S-Curve Contrast & DWG Pivot 0.336 (Per-Node CDL)" },
-    { "index": 6,  "label": "SATURATION",   "role": "Global Saturation (DaVinci Standard 50.00 = 1.0x via CDL)" },
-    { "index": 7,  "label": "HALATION",     "role": "OFX Halation or CutFlow_07_Halation_DWG.dctl" },
-    { "index": 8,  "label": "GLOW",         "role": "Studio OFX Soft Highlight Glow" },
-    { "index": 9,  "label": "HSL",          "role": "CutFlow_09_HSL_8Ch_DWG.dctl (8-Channel HSL + Skin Lock)" },
-    { "index": 10, "label": "TONE",         "role": "CutFlow_10_Tone_DWG.dctl (Highlights/Shadows/Whites/Blacks)" },
-    { "index": 11, "label": "CST_OUT",      "role": "DWG / Intermediate -> Rec.709 Gamma 2.4 (or sRGB for Photo Page)" },
-    { "index": 12, "label": "CREATIVE_LUT", "role": "Post-CST Rec.709 Slot for 101 Built-in LUT CutFlow / Residual LUT" }
+    { "index": 1,  "label": "CST IN",        "role": "ResolveFX Color Space Transform: Kamera -> DaVinci Wide Gamut / Intermediate" },
+    { "index": 2,  "label": "DENOISE (NR)",  "role": "Studio Motion Effects Spatial Noise Reduction (Default Bypass)" },
+    { "index": 3,  "label": "WHITE BALANCE", "role": "Temp & Tint (Suhu Warna via Per-Node CDL)" },
+    { "index": 4,  "label": "EXPOSURE",      "role": "Linear Exposure EV & Black Offset (Per-Node CDL)" },
+    { "index": 5,  "label": "CONTRAST",      "role": "S-Curve Contrast & DWG Pivot 0.336 (Per-Node CDL)" },
+    { "index": 6,  "label": "SATURATION",    "role": "Global Saturation (DaVinci Standard 50.00 = 1.0x via CDL)" },
+    { "index": 7,  "label": "HALATION",      "role": "ResolveFX Film Halation (com.blackmagicdesign.resolvefx.halationplugin)" },
+    { "index": 8,  "label": "GLOW",          "role": "ResolveFX Soft Glow (com.blackmagicdesign.resolvefx.glow)" },
+    { "index": 9,  "label": "HSL COLOR",     "role": "8-Channel HSL Shifter + Pelindung Kulit di ruang DWG" },
+    { "index": 10, "label": "TONE",          "role": "4-Zona Tone Recovery (Highlights, Shadows, Whites, Blacks, Vibrance)" },
+    { "index": 11, "label": "CST OUT",       "role": "ResolveFX Color Space Transform: DWG / Intermediate -> Rec.709 2.4 / sRGB" },
+    { "index": 12, "label": "CREATIVE LUT",  "role": "Slot LUT CutFlow_xxxxxx.cube (101 Built-in LUT & Copy Preset Residual)" }
   ],
   "templates": [
     {
       "id": "full_postprod",
-      "name": "01 Full 12-Node Post-Prod Master",
-      "filename": "01_Full_12Node_PostProd.drx",
-      "default_nodes_enabled": { "2": false, "7": true, "8": false, "9": true, "10": true, "12": true },
+      "name": "Video Standar (Rec.709)",
+      "filename": "CutFlow_01_Video_Rec709.drx",
+      "default_nodes_enabled": { "2": false, "7": false, "8": false, "9": true, "10": true, "12": true },
       "output_space": "Rec.709 Gamma 2.4",
-      "description": "Template lengkap untuk commercial, film pendek, dan YouTube dengan DWG working space."
+      "description": "Output standar video YouTube, film, & sosial media dengan CST IN + CST OUT otomatis."
     },
     {
       "id": "photo_album_srgb",
-      "name": "02 Photo Album Studio (Photo Page sRGB)",
-      "filename": "02_Photo_Album_sRGB.drx",
+      "name": "Photo Album (Foto sRGB)",
+      "filename": "CutFlow_02_Photo_sRGB.drx",
       "default_nodes_enabled": { "2": false, "7": false, "8": false, "9": true, "10": true, "12": true },
-      "output_space": "sRGB Gamma 2.2",
-      "description": "Dikalibrasi untuk Photo Album di DaVinci Resolve 21 Photo Page dengan output sRGB."
-    },
-    {
-      "id": "fast_social_60fps",
-      "name": "03 Fast Social & Creator (60fps Lightweight)",
-      "filename": "03_Fast_Social_60fps.drx",
-      "default_nodes_enabled": { "2": false, "7": false, "8": false, "9": true, "10": true, "12": true },
-      "output_space": "Rec.709 Gamma 2.4",
-      "description": "Seluruh node berat (NR, Halation, Glow) otomatis bypass untuk editing cepat Reels/TikTok."
+      "output_space": "sRGB",
+      "description": "Khusus foto & Photo Album: warna sRGB akurat untuk HP, web, dan cetak."
     },
     {
       "id": "analog_film",
-      "name": "04 Analog Film (Halation + Glow Active)",
-      "filename": "04_Analog_Film_HalationGlow.drx",
+      "name": "Film Analog (Halation + Glow)",
+      "filename": "CutFlow_03_Analog_Film.drx",
       "default_nodes_enabled": { "2": false, "7": true, "8": true, "9": true, "10": true, "12": true },
       "output_space": "Rec.709 Gamma 2.4",
-      "description": "Emulasi tekstur film analog dengan Halation & Glow menyala harmonis bersama LUT Fuji/Retro/Dazzcam."
-    },
-    {
-      "id": "rec709_direct",
-      "name": "05 Rec.709 / Drone / Digicam Direct",
-      "filename": "05_Rec709_Direct.drx",
-      "default_nodes_enabled": { "2": false, "7": false, "8": false, "9": true, "10": true, "12": true },
-      "output_space": "Rec.709 Gamma 2.4",
-      "description": "Untuk klip non-LOG (Rec.709/sRGB): CST_IN mengubah Rec.709 -> DWG/DI agar grading tetap lebar."
+      "description": "Otomatis menyalakan efek Halation (Node 07) & Soft Glow (Node 08)."
     }
   ]
 }

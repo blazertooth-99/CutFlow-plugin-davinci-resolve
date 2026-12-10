@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.2.0 - Single-File Plugin Bundler
+CutFlow Studio v1.3.1 - Single-File Plugin Bundler
 Combines modular src/* modules into dist/CutFlow_Panel.py and validates AST syntax
 so deployment into DaVinci Resolve 21 Studio's Scripts folder requires zero sys.path hacks.
 """
@@ -19,7 +19,9 @@ MODULE_ORDER = [
     os.path.join(ROOT_DIR, "src", "core", "constants.py"),
     os.path.join(ROOT_DIR, "src", "core", "lut_catalog.py"),
     os.path.join(ROOT_DIR, "src", "color_engine", "system_luts.py"),
+    os.path.join(ROOT_DIR, "src", "color_engine", "drx_builder.py"),
     os.path.join(ROOT_DIR, "src", "color_engine", "copy_param_solver.py"),
+    os.path.join(ROOT_DIR, "src", "core", "photo_album_driver.py"),
     os.path.join(ROOT_DIR, "src", "core", "resolve_bridge.py"),
     os.path.join(ROOT_DIR, "src", "ui", "panel_app.py"),
 ]
@@ -40,7 +42,7 @@ def build_bundle():
 # -*- coding: utf-8 -*-
 r"""
 ================================================================================
-CutFlow Studio v1.2.0 - All-in-One 12-Node Grading, Photo Album & Copy Preset
+CutFlow Studio v1.3.1 - All-in-One 12-Node CST, Native Photo Album & CopyCat Preset
 Target Host : DaVinci Resolve 21 Studio (Photo Page & Color Page, Non-App Store)
 Generated   : {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
 Repository  : https://github.com/blazertooth-99/CutFlow-plugin-davinci-resolve

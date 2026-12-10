@@ -1,21 +1,22 @@
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.2.0 - DaVinci Resolve 21 Studio API Bridge
-Upgrades in v1.2.0:
-- Dual Sync Engine with explicit user choice: Photo Album (native Resolve 21 PhotoAlbum API +
-  Photo Bin + 1-Frame Still Strip), Video Timeline, or Both
-- True Clean Base Frame Capture (bypasses N02..N10 & N12, keeping only N01/N11 CST active)
-  so Copy Preset never double-applies previous grades
-- Full 12-Node Parameter Application (N01 CST_IN .. N12 CREATIVE_LUT) + Auto 5-Template .drx Builder
-- Active Clip UID Change Guard (prevents cross-clip state overwrite)
+CutFlow Studio v1.3.1 - DaVinci Resolve 21 Studio API Bridge
+Upgrades in v1.3.1:
+- Genuine DaVinci Resolve `Photo Album` (`Sm2MpPhotoAlbumClip`) creation & `Add Photo(s) to Album`
+  via native PhotoAlbum API + Qt Windows UI Automation driver (`photo_album_driver.py`) —
+  NEVER creates a Timeline when user chooses Photo Album!
+- Clean separation between `Photo Album` (stacked-photos clip type) and `Video Timeline` (`Sm2Timeline`).
+- Native Pure-Python 12-Node .drx Generation (`build_cutflow_12node_drx`) with real ResolveFX
+  `Color Space Transform` on Node 01 (`CST IN`) and Node 11 (`CST OUT`) + all 12 Node Labels.
 """
 
 import os
 import re
-import glob
 import json
 import math
 import shutil
+import platform
+import tempfile
 
 from .constants import (
     METADATA_STATE_KEY,
@@ -33,6 +34,7 @@ from .constants import (
     NODE_CST_OUT,
     NODE_LUT,
     NODE_LABELS,
+    NODE_PARAM_HINTS,
     HEAVY_FX_NODES,
     STILL_PHOTO_EXTENSIONS,
     VIDEO_MEDIA_EXTENSIONS,
@@ -45,10 +47,13 @@ from .constants import (
     INSTALLED_CUTFLOW_COPY_DIR,
     USER_CUSTOM_LUTS_DIR,
     RESOLVE_LUT_ROOT,
+    format_cutflow_lut_filename,
     make_default_clip_state,
     make_default_hsl_dict,
-    resolve_template_info,
     resolve_camera_info,
+    resolve_camera_label,
+    resolve_template_info,
+    resolve_template_label,
 )
 from ..color_engine.system_luts import (
     build_all_system_luts,
@@ -56,6 +61,12 @@ from ..color_engine.system_luts import (
     bake_node10_tone_lut,
     is_hsl_neutral,
     bake_node09_hsl_lut,
+)
+from ..color_engine.drx_builder import build_cutflow_12node_drx
+from .photo_album_driver import (
+    create_or_append_photo_album_win_uia,
+    create_photo_album_macos_applescript,
+    open_existing_photo_album_win_uia,
 )
 
 
@@ -96,13 +107,39 @@ def acquire_resolve_context():
 class ResolveBridge:
     """Controller for CutFlow's 12-Node Atomic pipeline, Photo Albums, and Video Timelines."""
 
-    ALBUM_PREFIX = "CutFlow Album - "
-    TIMELINE_PREFIX = "CutFlow Timeline - "
+    LEGACY_ALBUM_PREFIX = "CutFlow Album - "
 
     def __init__(self, resolve_obj, lut_catalog=None):
         self.resolve = resolve_obj
         self.lut_catalog = lut_catalog
         self._lut_list_refreshed = False
+        self._known_albums_path = os.path.join(STATE_CACHE_DIR, "known_photo_albums.json")
+        self._known_albums = self._load_known_album_names()
+
+    # --------------------------------------------------------------------------
+    # Known Photo Album Name Registry (Tracks user-named Photo Albums cleanly)
+    # --------------------------------------------------------------------------
+    def _load_known_album_names(self):
+        if os.path.exists(self._known_albums_path):
+            try:
+                with open(self._known_albums_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if isinstance(data, list):
+                        return set(str(x) for x in data if x)
+            except Exception:
+                pass
+        return set()
+
+    def _register_known_album_name(self, album_name):
+        if not album_name:
+            return
+        self._known_albums.add(str(album_name))
+        try:
+            os.makedirs(STATE_CACHE_DIR, exist_ok=True)
+            with open(self._known_albums_path, "w", encoding="utf-8") as f:
+                json.dump(sorted(self._known_albums), f, indent=2)
+        except Exception:
+            pass
 
     # --------------------------------------------------------------------------
     # LUT Discovery & System LUT Readiness
@@ -126,19 +163,81 @@ class ResolveBridge:
     # Media Type & Native Resolve 21 PhotoAlbum Introspection Helpers
     # --------------------------------------------------------------------------
     @staticmethod
+    def _get_all_sm2timeline_names(project):
+        """Return set of all Timeline (`Sm2Timeline`) names in the project (excludes `Sm2MpPhotoAlbumClip`)."""
+        names = set()
+        if not project:
+            return names
+        try:
+            cnt = int(project.GetTimelineCount() or 0)
+        except Exception:
+            cnt = 0
+        for idx in range(1, cnt + 1):
+            try:
+                tl = project.GetTimelineByIndex(idx)
+                if tl:
+                    nm = (tl.GetName() or "").strip()
+                    if nm:
+                        names.add(nm)
+            except Exception:
+                pass
+        return names
+
+    @classmethod
+    def is_photo_album_mp_item(cls, mp_item, project=None, known_timeline_names=None):
+        """
+        Return True ONLY if `mp_item` is a genuine DaVinci Resolve `Photo Album` (`Sm2MpPhotoAlbumClip`),
+        NEVER a `Timeline` (`Sm2MpTimelineClip`) or raw still/video media file.
+        """
+        if not mp_item:
+            return False
+        try:
+            props = mp_item.GetClipProperty() or {}
+            ctype = str(props.get("Type", "")).strip().lower()
+            fpath = str(props.get("File Path", "")).strip()
+            name = str(mp_item.GetName() or "").strip()
+        except Exception:
+            return False
+
+        if "photo album" in ctype or ctype == "album" or "still album" in ctype:
+            return True
+        if any(t in ctype for t in ("timeline", "compound", "multicam", "fusion", "generator", "title", "audio", "still", "video", "image")):
+            return False
+        if fpath or any(name.lower().endswith(ext) for ext in STILL_PHOTO_EXTENSIONS + VIDEO_MEDIA_EXTENSIONS):
+            return False
+
+        tl_names = known_timeline_names if known_timeline_names is not None else cls._get_all_sm2timeline_names(project)
+        if name and name in tl_names:
+            return False
+        if hasattr(mp_item, "GetTimeline"):
+            try:
+                if mp_item.GetTimeline() is not None:
+                    return False
+            except Exception:
+                pass
+        # Container clip in MediaPool with no external file path and not in Sm2Timeline -> Sm2MpPhotoAlbumClip
+        return bool(name and not fpath and ctype == "")
+
+    @staticmethod
     def is_still_photo_mp_item(mp_item):
         if not mp_item:
             return False
         try:
             props = mp_item.GetClipProperty() or {}
             ctype = str(props.get("Type", "")).lower()
-            fpath = str(props.get("File Path", "") or mp_item.GetName() or "").lower()
-            if "still" in ctype or "image" in ctype or "photo" in ctype:
-                return True
+            raw_fpath = str(props.get("File Path", "")).strip()
+            name_low = str(mp_item.GetName() or "").lower()
+            fpath = (raw_fpath or name_low).lower()
+            if any(k in ctype for k in ("timeline", "album", "compound", "multicam", "fusion")):
+                return False
             if any(fpath.endswith(ext) for ext in STILL_PHOTO_EXTENSIONS):
                 return True
+            if not raw_fpath:
+                return False
+            if "still" in ctype or "image" in ctype or ("photo" in ctype and "album" not in ctype):
+                return True
             frames = str(props.get("Frames", "")).strip()
-            if frames == "1" and "audio" not in ctype and "timeline" not in ctype and "album" not in ctype:
+            if frames == "1" and "audio" not in ctype:
                 return True
         except Exception:
             try:
@@ -158,7 +257,7 @@ class ResolveBridge:
             fpath = str(props.get("File Path", "") or mp_item.GetName() or "").lower()
             if "timeline" in ctype or "album" in ctype:
                 return False
-            if "video" in ctype:
+            if "video" in ctype and not any(fpath.endswith(ext) for ext in STILL_PHOTO_EXTENSIONS):
                 return True
             if any(fpath.endswith(ext) for ext in VIDEO_MEDIA_EXTENSIONS):
                 return True
@@ -166,14 +265,16 @@ class ResolveBridge:
             pass
         return False
 
-    @staticmethod
-    def _is_container_mp_item(mp_item):
+    @classmethod
+    def _is_container_mp_item(cls, mp_item, project=None, known_timeline_names=None):
         try:
             props = mp_item.GetClipProperty() or {}
             ctype = str(props.get("Type", "")).lower()
-            return ("timeline" in ctype) or ("album" in ctype)
+            if any(k in ctype for k in ("timeline", "album", "compound", "multicam", "fusion")):
+                return True
         except Exception:
-            return False
+            pass
+        return cls.is_photo_album_mp_item(mp_item, project=project, known_timeline_names=known_timeline_names)
 
     @staticmethod
     def _has_native_photo_album_api(project, mp):
@@ -191,14 +292,13 @@ class ResolveBridge:
     def _get_current_native_photo_album(project):
         if not project:
             return None
-        for fn_name in ("GetCurrentPhotoAlbum",):
-            if hasattr(project, fn_name):
-                try:
-                    alb = getattr(project, fn_name)()
-                    if alb:
-                        return alb
-                except Exception:
-                    pass
+        if hasattr(project, "GetCurrentPhotoAlbum"):
+            try:
+                alb = project.GetCurrentPhotoAlbum()
+                if alb:
+                    return alb
+            except Exception:
+                pass
         return None
 
     @staticmethod
@@ -271,10 +371,99 @@ class ResolveBridge:
         items = ResolveBridge._get_native_album_items(photo_album)
         return items[0] if items else None
 
+    def _is_photo_album_container(self, container, native_photo_album=None, project=None):
+        """
+        Detect whether `container` is a genuine DaVinci Resolve `Photo Album` (`Sm2MpPhotoAlbumClip`)
+        as opposed to a `Timeline` (`Sm2Timeline`).
+        In Resolve 21.0.4+, `GetCurrentTimeline()` wraps the active Photo Album's `Sm2Sequence`,
+        while `GetTimelineByIndex(1..N)` ONLY lists `Sm2Timeline` objects!
+        """
+        if not container:
+            return False
+        if native_photo_album is not None and container == native_photo_album:
+            return True
+        if not hasattr(container, "GetTrackCount"):
+            return True
+        name = ""
+        try:
+            name = (container.GetName() or "").strip()
+        except Exception:
+            name = ""
+        if not name:
+            return False
+        if project is not None:
+            tl_names = self._get_all_sm2timeline_names(project)
+            if name not in tl_names:
+                return True
+            alb_names = set(self.list_existing_photo_album_names(project))
+            return name in alb_names
+        return name in self._known_albums
+
+    def list_existing_photo_album_names(self, project):
+        """
+        Return sorted list of genuine DaVinci Resolve `Photo Album` names in the project
+        (strictly excludes `Timeline` objects!).
+        """
+        names = []
+        seen = set()
+        if not project:
+            return names
+        for alb in self._list_native_photo_albums(project):
+            try:
+                nm = (alb.GetName() or "").strip()
+                if nm and nm not in seen:
+                    seen.add(nm)
+                    names.append(nm)
+            except Exception:
+                pass
+
+        tl_names = self._get_all_sm2timeline_names(project)
+        mp = project.GetMediaPool() if hasattr(project, "GetMediaPool") else None
+        folders_to_scan = []
+        if mp:
+            try:
+                cur_f = mp.GetCurrentFolder()
+                if cur_f:
+                    folders_to_scan.append(cur_f)
+            except Exception:
+                pass
+            try:
+                root_f = mp.GetRootFolder()
+                if root_f and root_f not in folders_to_scan:
+                    folders_to_scan.append(root_f)
+                for sub_f in ((root_f.GetSubFolderList() or []) if root_f else []):
+                    if sub_f and sub_f not in folders_to_scan:
+                        folders_to_scan.append(sub_f)
+            except Exception:
+                pass
+
+        for fld in folders_to_scan:
+            try:
+                clip_list = fld.GetClipList() or []
+            except Exception:
+                clip_list = []
+            for it in clip_list:
+                if self.is_photo_album_mp_item(it, project=project, known_timeline_names=tl_names):
+                    try:
+                        nm = (it.GetName() or "").strip()
+                        if nm and nm not in seen:
+                            seen.add(nm)
+                            names.append(nm)
+                    except Exception:
+                        pass
+        return names
+
+    def suggest_next_photo_album_name(self, project):
+        existing = set(self.list_existing_photo_album_names(project))
+        idx = 1
+        while f"Photo Album {idx}" in existing:
+            idx += 1
+        return f"Photo Album {idx}"
+
     def get_project_timeline_clip(self):
         """
         Returns (project, active_container, active_clip_or_photo_item).
-        Supports both Video Timelines / Still Album Strips AND Resolve 21.1+ native PhotoAlbums!
+        Supports both Video Timelines / Photo Album Strips AND Resolve 21.1+ native PhotoAlbums!
         """
         if not self.resolve:
             return None, None, None
@@ -291,14 +480,12 @@ class ResolveBridge:
         except Exception:
             pass
 
-        # 1. If on Photo Page and a native Resolve 21 PhotoAlbum is active, inspect it first
         native_album = self._get_current_native_photo_album(project)
         if page == "photo" and native_album:
             p_item = self._get_active_item_from_native_album(native_album)
             if p_item and hasattr(p_item, "GetNodeGraph"):
                 return project, native_album, p_item
 
-        # 2. Standard Timeline / Still Album Strip
         timeline = project.GetCurrentTimeline()
         clip = None
         if timeline:
@@ -316,7 +503,6 @@ class ResolveBridge:
         if clip is not None:
             return project, timeline, clip
 
-        # 3. Fallback to native PhotoAlbum even on non-photo page if no timeline clip active
         if native_album:
             p_item = self._get_active_item_from_native_album(native_album)
             if p_item:
@@ -325,25 +511,30 @@ class ResolveBridge:
         return project, timeline, None
 
     def inspect_media_context(self):
-        """
-        Inspects active Timeline, Native Photo Album, and Media Pool folder/selection.
-        """
+        """Inspects active Timeline, Photo Album, and selected/imported Media Pool items."""
         ctx = {
             "page": None,
             "mode": "NO_MEDIA",  # TIMELINE | PHOTO_ALBUM_SYNCED | PHOTO_ALBUM_PENDING | NO_MEDIA
             "project": None,
             "timeline": None,
             "photo_album": None,
+            "active_container": None,
+            "active_album_name": "",
+            "suggested_album_name": "Photo Album 1",
+            "existing_album_names": [],
             "has_native_album_api": False,
             "clip": None,
-            "clip_name": "Belum ada klip / foto aktif",
+            "clip_name": "Belum ada foto / klip aktif",
             "clip_uid": "no_clip",
+            "is_photo_clip": False,
             "node_count": 0,
             "album_folder_name": "",
             "album_photo_items": [],
             "folder_video_items": [],
             "album_all_gradeable": [],
             "selected_mp_items": [],
+            "selected_photo_items": [],
+            "selected_video_items": [],
             "pending_new_photos": 0,
         }
         if not self.resolve:
@@ -361,32 +552,42 @@ class ResolveBridge:
 
         ctx["timeline"] = project.GetCurrentTimeline()
         ctx["photo_album"] = self._get_current_native_photo_album(project)
+        ctx["active_container"] = container
         ctx["clip"] = clip
 
         mp = project.GetMediaPool()
         ctx["has_native_album_api"] = self._has_native_photo_album_api(project, mp)
 
+        tl_names = self._get_all_sm2timeline_names(project)
         folder = mp.GetCurrentFolder() if mp else None
         if folder:
             try:
                 raw_folder_name = folder.GetName() or "Master"
-                if raw_folder_name.startswith(self.ALBUM_PREFIX):
-                    raw_folder_name = raw_folder_name[len(self.ALBUM_PREFIX):].strip() or "PhotoAlbum"
+                if raw_folder_name.startswith(self.LEGACY_ALBUM_PREFIX):
+                    raw_folder_name = raw_folder_name[len(self.LEGACY_ALBUM_PREFIX):].strip() or "Photo Album 1"
                 ctx["album_folder_name"] = raw_folder_name
                 raw_items = folder.GetClipList() or []
             except Exception:
                 raw_items = []
             photos = [it for it in raw_items if self.is_still_photo_mp_item(it)]
             videos = [it for it in raw_items if self.is_video_mp_item(it)]
-            gradeable = [it for it in raw_items if not self._is_container_mp_item(it)]
+            gradeable = [
+                it for it in raw_items
+                if not self._is_container_mp_item(it, project=project, known_timeline_names=tl_names)
+            ]
             ctx["album_photo_items"] = photos
             ctx["folder_video_items"] = videos
             ctx["album_all_gradeable"] = gradeable
 
         if mp and hasattr(mp, "GetSelectedClips"):
             try:
-                sel_mp = [it for it in (mp.GetSelectedClips() or []) if not self._is_container_mp_item(it)]
+                sel_mp = [
+                    it for it in (mp.GetSelectedClips() or [])
+                    if not self._is_container_mp_item(it, project=project, known_timeline_names=tl_names)
+                ]
                 ctx["selected_mp_items"] = sel_mp
+                ctx["selected_photo_items"] = [it for it in sel_mp if self.is_still_photo_mp_item(it)]
+                ctx["selected_video_items"] = [it for it in sel_mp if self.is_video_mp_item(it)]
             except Exception:
                 pass
 
@@ -396,6 +597,11 @@ class ResolveBridge:
             except Exception:
                 ctx["clip_name"] = "Active Item"
             ctx["clip_uid"] = self.get_clip_uid(clip)
+            try:
+                mpi = clip.GetMediaPoolItem() if hasattr(clip, "GetMediaPoolItem") else clip
+                ctx["is_photo_clip"] = self.is_still_photo_mp_item(mpi)
+            except Exception:
+                ctx["is_photo_clip"] = False
             if hasattr(clip, "GetNodeGraph"):
                 try:
                     graph = clip.GetNodeGraph()
@@ -411,31 +617,30 @@ class ResolveBridge:
             except Exception:
                 container_name = ""
 
-        is_native_alb = (ctx["photo_album"] is not None) and (container == ctx["photo_album"])
-        is_album_container = is_native_alb or container_name.startswith(self.ALBUM_PREFIX)
-        has_photos_in_bin = len(ctx["album_photo_items"]) > 0
+        is_album_container = self._is_photo_album_container(container, ctx["photo_album"], project=project)
+        ctx["existing_album_names"] = self.list_existing_photo_album_names(project)
+        ctx["suggested_album_name"] = self.suggest_next_photo_album_name(project)
+        if is_album_container and container_name:
+            ctx["active_album_name"] = container_name
+            ctx["is_photo_clip"] = True
+
+        has_photos_ready = len(ctx["selected_photo_items"]) > 0 or len(ctx["album_photo_items"]) > 0
         on_photo_or_media = ctx["page"] in ("photo", "media")
 
-        if has_photos_in_bin:
-            album_name = f"{self.ALBUM_PREFIX}{ctx['album_folder_name']}"
-            existing_media_ids = set()
-            nat_alb = ctx["photo_album"] if is_native_alb else self._find_native_photo_album_by_name(project, album_name)
-            if nat_alb:
-                existing_media_ids.update(self._get_container_media_ids(nat_alb))
-            target_tl = ctx["timeline"] if container_name.startswith(self.ALBUM_PREFIX) else self._find_timeline_by_name(project, album_name)
-            if target_tl:
-                existing_media_ids.update(self._get_timeline_media_ids(target_tl))
+        if is_album_container and container:
+            existing_media_ids = self._get_container_media_ids(container)
+            candidate_check = ctx["selected_photo_items"] or ctx["album_photo_items"]
             missing = [
-                p for p in ctx["album_photo_items"]
+                p for p in candidate_check
                 if self._get_mp_media_id(p) not in existing_media_ids
             ]
             ctx["pending_new_photos"] = len(missing)
 
         if clip and is_album_container:
             ctx["mode"] = "PHOTO_ALBUM_PENDING" if ctx["pending_new_photos"] > 0 else "PHOTO_ALBUM_SYNCED"
-        elif on_photo_or_media and (has_photos_in_bin or len(ctx["selected_mp_items"]) > 0):
+        elif on_photo_or_media and (has_photos_ready or len(ctx["selected_mp_items"]) > 0):
             ctx["mode"] = "PHOTO_ALBUM_PENDING"
-        elif clip is None and (has_photos_in_bin or len(ctx["selected_mp_items"]) > 0):
+        elif clip is None and (has_photos_ready or len(ctx["selected_mp_items"]) > 0):
             ctx["mode"] = "PHOTO_ALBUM_PENDING"
         elif clip is not None:
             ctx["mode"] = "TIMELINE"
@@ -459,7 +664,7 @@ class ResolveBridge:
         return ""
 
     def _find_timeline_by_name(self, project, target_name):
-        if not project:
+        if not project or not target_name:
             return None
         try:
             count = int(project.GetTimelineCount() or 0)
@@ -472,27 +677,6 @@ class ResolveBridge:
                     return tl
             except Exception:
                 pass
-        return None
-
-    def _find_or_create_photo_bin(self, mp, parent_folder, bin_name):
-        """Ensure a dedicated Photo Album Bin exists in Media Pool so Photo Page displays it cleanly."""
-        if not mp or not parent_folder:
-            return None
-        try:
-            cur_name = parent_folder.GetName() or ""
-            if cur_name == bin_name:
-                return parent_folder
-            for sub in (parent_folder.GetSubFolderList() or []):
-                if (sub.GetName() or "") == bin_name:
-                    return sub
-            root = mp.GetRootFolder()
-            if root:
-                for sub in (root.GetSubFolderList() or []):
-                    if (sub.GetName() or "") == bin_name:
-                        return sub
-                return mp.AddSubFolder(root, bin_name)
-        except Exception:
-            pass
         return None
 
     def _get_container_media_ids(self, container):
@@ -538,15 +722,15 @@ class ResolveBridge:
         if hasattr(container, "GetTrackCount"):
             v_tracks = int(container.GetTrackCount("video") or 0)
             for t_idx in range(1, v_tracks + 1):
-                if scope == "Track 1 Only" and t_idx != 1:
+                if scope in ("Track 1 Only", "Track 1 Saja") and t_idx != 1:
                     continue
                 for c in (container.GetItemListInTrack("video", t_idx) or []):
                     if src_uid and self.get_clip_uid(c) == src_uid:
                         continue
-                    if scope == "Same Camera Metadata":
+                    if scope in ("Same Camera Metadata", "Kamera Sama"):
                         if not src_cam or self.detect_clip_camera_hint(c) != src_cam:
                             continue
-                    elif scope == "Flagged Clips Only":
+                    elif scope in ("Flagged Clips Only", "Klip Ber-Flag"):
                         try:
                             if not (c.GetFlagList() or []):
                                 continue
@@ -557,10 +741,10 @@ class ResolveBridge:
             for c in self._get_native_album_items(container):
                 if src_uid and self.get_clip_uid(c) == src_uid:
                     continue
-                if scope == "Same Camera Metadata":
+                if scope in ("Same Camera Metadata", "Kamera Sama"):
                     if not src_cam or self.detect_clip_camera_hint(c) != src_cam:
                         continue
-                elif scope == "Flagged Clips Only":
+                elif scope in ("Flagged Clips Only", "Klip Ber-Flag"):
                     try:
                         if hasattr(c, "GetFlagList") and not (c.GetFlagList() or []):
                             continue
@@ -581,12 +765,12 @@ class ResolveBridge:
         return f"{hh:02d}:{mm:02d}:{ss:02d}:{ff:02d}"
 
     # --------------------------------------------------------------------------
-    # Dual Sync Engine: Photo Album vs Video Timeline vs Both (Solves Bug #1!)
+    # Selection-First Photo Album & Video Timeline Engine (ZERO Folder Generation!)
     # --------------------------------------------------------------------------
     def _try_create_or_update_native_photo_album(self, project, mp, album_name, photo_items):
         """
-        Try creating or updating a native Resolve 21.1+ PhotoAlbum object if the running Resolve build exposes it.
-        Returns (native_album_or_None, added_count, created_new).
+        Try creating or updating a native Resolve 21.1+ PhotoAlbum object if exposed.
+        Never creates any Media Pool folder!
         """
         if not self._has_native_photo_album_api(project, mp):
             return None, 0, False
@@ -646,131 +830,132 @@ class ResolveBridge:
 
         return alb, added_count, created_new
 
-    def _append_1frame_stills_to_strip(self, mp, photo_items):
+    def create_photo_album_from_imported(
+        self,
+        album_name="",
+        add_to_existing=False,
+        require_selection=False,
+        switch_page=True,
+    ):
         """
-        Appends still photos as 1-frame discrete items (instead of Resolve's default 5-second video duration!)
-        so Left/Right arrow navigation steps photo-by-photo like a true Photo Album filmstrip.
+        Create a genuine DaVinci Resolve `Photo Album` (`Sm2MpPhotoAlbumClip`, stacked-photos icon —
+        NEVER a `Timeline`!) or append selected imported photos to an existing Photo Album:
+          1. User imports photos into Media Pool
+          2. User selects photos in Media Pool (falls back to imported photos in current bin if none highlighted)
+          3. User inputs Photo Album name
+          4. Creates genuine Photo Album (or adds selected photos via `Add Photo(s) to Album`) with ZERO folders & ZERO timelines!
         """
-        clip_infos = [
-            {"mediaPoolItem": it, "startFrame": 0, "endFrame": 0}
-            for it in photo_items
-        ]
-        try:
-            res = mp.AppendToTimeline(clip_infos)
-            if res:
-                return True
-        except Exception:
-            pass
-        try:
-            return bool(mp.AppendToTimeline(photo_items))
-        except Exception:
-            return False
-
-    def _sync_photo_album_target(self, ctx, switch_page=True):
+        ctx = self.inspect_media_context()
         project = ctx["project"]
         mp = project.GetMediaPool() if project else None
         if not project or not mp:
             return False, "Project atau Media Pool DaVinci Resolve tidak ditemukan.", None
 
-        sel_photos = [it for it in ctx["selected_mp_items"] if self.is_still_photo_mp_item(it)]
-        photo_candidates = ctx["album_photo_items"] or sel_photos
-        if not photo_candidates:
-            # If user selected non-container clips explicitly, allow them if no pure stills detected
-            if ctx["selected_mp_items"]:
-                photo_candidates = ctx["selected_mp_items"]
-            else:
-                return (
-                    False,
-                    "Tidak ada foto (JPG/PNG/RAW/HEIC/TIF) di folder Media Pool aktif. Impor foto terlebih dahulu atau pilih mode 'Video Timeline'.",
-                    None,
-                )
-
-        folder_name = ctx["album_folder_name"] or "PhotoAlbum"
-        album_name = f"{self.ALBUM_PREFIX}{folder_name}"
-
-        # 1. Try native Resolve 21.1+ PhotoAlbum API first
-        cur_folder = mp.GetCurrentFolder()
-        native_alb, nat_added, nat_created = self._try_create_or_update_native_photo_album(
-            project, mp, album_name, photo_candidates
-        )
-
-        # 2. Ensure dedicated Photo Album Bin exists in Media Pool (visible on Resolve 21 Photo Page)
-        photo_bin = self._find_or_create_photo_bin(mp, cur_folder, album_name)
-        if cur_folder and photo_bin and photo_bin != cur_folder:
-            # Restore user's current folder selection after ensuring album bin exists
-            try:
-                mp.SetCurrentFolder(cur_folder)
-            except Exception:
-                pass
-
-        # 3. Also maintain 1-frame-per-photo Still Grading Strip so 12-Node Graph & ExportCurrentFrameAsStill
-        #    work deterministically across both Resolve 21.0 Beta and Resolve 21.1+
-        album_strip = self._find_timeline_by_name(project, album_name)
-        strip_created = False
-        strip_added = 0
-
-        if album_strip is None:
-            album_strip = mp.CreateEmptyTimeline(album_name)
-            if album_strip:
-                project.SetCurrentTimeline(album_strip)
-                if self._append_1frame_stills_to_strip(mp, photo_candidates):
-                    strip_created = True
-                    strip_added = len(photo_candidates)
-            if album_strip is None:
-                album_strip = mp.CreateTimelineFromClips(album_name, photo_candidates)
-                if album_strip:
-                    strip_created = True
-                    strip_added = len(photo_candidates)
+        # Step 1: Selection-first photo lookup
+        used_selection = False
+        if ctx["selected_photo_items"]:
+            photo_candidates = list(ctx["selected_photo_items"])
+            used_selection = True
+        elif ctx["selected_mp_items"] and not any(self.is_video_mp_item(x) for x in ctx["selected_mp_items"]):
+            photo_candidates = list(ctx["selected_mp_items"])
+            used_selection = True
+        elif not require_selection and ctx["album_photo_items"]:
+            photo_candidates = list(ctx["album_photo_items"])
+            used_selection = False
         else:
-            project.SetCurrentTimeline(album_strip)
-            existing_ids = self._get_timeline_media_ids(album_strip)
-            new_stills = [it for it in photo_candidates if self._get_mp_media_id(it) not in existing_ids]
-            if new_stills:
-                if self._append_1frame_stills_to_strip(mp, new_stills):
-                    strip_added = len(new_stills)
+            return (
+                False,
+                "Import beberapa foto ke Media Pool lalu pilih (select) foto yang ingin dibuatkan Photo Album.",
+                None,
+            )
 
-        if album_strip:
-            project.SetCurrentTimeline(album_strip)
-            if ctx["selected_mp_items"]:
-                sel_mid = self._get_mp_media_id(ctx["selected_mp_items"][0])
-                self._jump_timeline_to_media_id(project, album_strip, sel_mid)
+        # Step 2: Resolve exact Photo Album name
+        existing_albums = set(ctx.get("existing_album_names") or [])
+        clean_name = str(album_name or "").strip()
+        if not clean_name:
+            if add_to_existing and ctx["active_album_name"] in existing_albums:
+                clean_name = ctx["active_album_name"]
+            else:
+                clean_name = ctx["suggested_album_name"] or "Photo Album 1"
 
-        if native_alb is None and album_strip is None:
-            return False, "Gagal membuat Photo Album di project ini.", None
+        is_existing_target = bool(add_to_existing and clean_name in existing_albums)
 
-        # Page navigation: if native PhotoAlbum exists, open Photo Page; otherwise if on media/cut/edit, open Photo or Color appropriately
+        # Guard: prevent name collision with an existing Video Timeline of the same name
+        tl_names = self._get_all_sm2timeline_names(project)
+        if clean_name in tl_names and not is_existing_target:
+            return (
+                False,
+                f"Nama '{clean_name}' sudah dipakai oleh Video Timeline. Gunakan nama lain untuk Photo Album.",
+                None,
+            )
+
+        self._register_known_album_name(clean_name)
+
+        # Step 3A: Try Resolve 21.1.2+ native Python PhotoAlbum API if exposed
+        native_alb, nat_added, nat_created = self._try_create_or_update_native_photo_album(
+            project, mp, clean_name, photo_candidates
+        )
+        if native_alb is not None:
+            if switch_page and ctx["page"] not in ("photo", "color"):
+                try:
+                    self.resolve.OpenPage("photo")
+                except Exception:
+                    pass
+            _, _, active_clip = self.get_project_timeline_clip()
+            sel_count = len(photo_candidates)
+            if nat_created:
+                return True, f"Photo Album '{clean_name}' dibuat ({sel_count} foto).", active_clip
+            if nat_added > 0:
+                return True, f"+{nat_added} foto ditambahkan ke Photo Album '{clean_name}'.", active_clip
+            return True, f"Photo Album '{clean_name}' aktif.", active_clip
+
+        # Step 3B: Drive DaVinci Resolve 21's native Photo Album UI (`Create New Photo Album Using Selected Clips...`
+        #          / `Add Photo(s) to Album`) -> creates genuine `Sm2MpPhotoAlbumClip` (NEVER a Timeline!)
+        if platform.system() == "Windows":
+            ok_uia, msg_uia = create_or_append_photo_album_win_uia(
+                self.resolve,
+                project,
+                mp,
+                album_name=clean_name,
+                photo_items=photo_candidates,
+                is_existing_album=is_existing_target,
+                user_had_selection=used_selection,
+                album_checker_fn=lambda it: self.is_photo_album_mp_item(it, project=project, known_timeline_names=tl_names),
+            )
+        elif platform.system() == "Darwin":
+            ok_uia, msg_uia = create_photo_album_macos_applescript(clean_name)
+        else:
+            ok_uia, msg_uia = False, "Pembuatan Photo Album otomatis belum didukung di sistem operasi ini."
+
+        if not ok_uia:
+            return False, msg_uia, None
+
         if switch_page:
-            target_page = "photo" if native_alb is not None else ("color" if ctx["page"] not in ("photo", "color") else ctx["page"])
+            target_page = "color" if ctx["page"] == "color" else "photo"
             try:
-                if ctx["page"] != target_page:
+                if self.resolve.GetCurrentPage() != target_page:
                     self.resolve.OpenPage(target_page)
             except Exception:
                 pass
 
         _, _, active_clip = self.get_project_timeline_clip()
-        total_photos = len(photo_candidates)
-        added = max(nat_added, strip_added)
-        kind_label = "Native Photo Album" if native_alb is not None else "Photo Album (1-Frame Still Strip)"
+        return True, msg_uia, active_clip
 
-        if nat_created or strip_created:
-            msg = f"{kind_label} '{album_name}' dibuat ({total_photos} foto, output sRGB siap)."
-        elif added > 0:
-            msg = f"{kind_label} diperbarui: +{added} foto baru (total {total_photos} foto)."
-        else:
-            msg = f"{kind_label} '{album_name}' tersinkron ({total_photos} foto siap)."
-
-        return True, msg, active_clip
-
-    def _sync_video_timeline_target(self, ctx, switch_page=True):
+    def create_or_sync_video_timeline(self, timeline_name="", switch_page=True):
+        """Create or append selected/imported video clips to a Video Timeline (no folder created)."""
+        ctx = self.inspect_media_context()
         project = ctx["project"]
         mp = project.GetMediaPool() if project else None
         if not project or not mp:
             return False, "Project atau Media Pool DaVinci Resolve tidak ditemukan.", None
 
-        # Prefer selected clips, then video items, then all gradeable clips in folder
-        candidates = ctx["selected_mp_items"] or ctx["folder_video_items"] or ctx["album_all_gradeable"]
+        candidates = (
+            ctx["selected_video_items"]
+            or ctx["selected_mp_items"]
+            or ctx["folder_video_items"]
+            or ctx["album_all_gradeable"]
+        )
         if not candidates:
-            # If a timeline is already open with clips, just sync to current timeline clip
             if ctx["timeline"] and ctx["clip"]:
                 if switch_page and ctx["page"] != "color":
                     try:
@@ -778,24 +963,32 @@ class ResolveBridge:
                     except Exception:
                         pass
                 return True, f"Timeline '{ctx['timeline'].GetName()}' aktif pada klip '{ctx['clip_name']}'.", ctx["clip"]
-            return False, "Tidak ada klip media di folder Media Pool saat ini untuk dibuatkan Video Timeline.", None
+            return False, "Import lalu pilih klip video di Media Pool terlebih dahulu.", None
 
-        folder_name = ctx["album_folder_name"] or "Main"
-        tl_name = f"{self.TIMELINE_PREFIX}{folder_name}"
-        tl = self._find_timeline_by_name(project, tl_name)
+        clean_tl_name = str(timeline_name or "").strip()
+        if not clean_tl_name:
+            if ctx["timeline"] and not self._is_photo_album_container(ctx["timeline"], ctx["photo_album"], project=project):
+                try:
+                    clean_tl_name = ctx["timeline"].GetName() or ""
+                except Exception:
+                    clean_tl_name = ""
+            if not clean_tl_name:
+                base_folder = ctx["album_folder_name"] or "1"
+                clean_tl_name = "Timeline 1" if base_folder == "Master" else f"Timeline {base_folder}"
 
+        tl = self._find_timeline_by_name(project, clean_tl_name)
         created_new = False
         added_count = 0
 
         if tl is None:
-            tl = mp.CreateTimelineFromClips(tl_name, candidates)
+            tl = mp.CreateTimelineFromClips(clean_tl_name, candidates)
             if tl is None:
-                tl = mp.CreateEmptyTimeline(tl_name)
+                tl = mp.CreateEmptyTimeline(clean_tl_name)
                 if tl:
                     project.SetCurrentTimeline(tl)
                     mp.AppendToTimeline(candidates)
             if tl is None:
-                return False, "Gagal membuat Video Timeline dari klip Media Pool.", None
+                return False, f"Gagal membuat Video Timeline '{clean_tl_name}'.", None
             created_new = True
             added_count = len(candidates)
         else:
@@ -821,42 +1014,33 @@ class ResolveBridge:
         total_clips = len(self._get_timeline_media_ids(tl))
 
         if created_new:
-            msg = f"Video Timeline '{tl_name}' dibuat ({added_count} klip)."
+            msg = f"Video Timeline '{clean_tl_name}' dibuat ({added_count} klip)."
         elif added_count > 0:
-            msg = f"Video Timeline diperbarui: +{added_count} klip baru (total {total_clips} klip)."
+            msg = f"+{added_count} klip ditambahkan ke Timeline '{clean_tl_name}' (total {total_clips} klip)."
         else:
-            msg = f"Video Timeline '{tl_name}' tersinkron ({total_clips} klip)."
+            msg = f"Video Timeline '{clean_tl_name}' aktif ({total_clips} klip)."
 
         return True, msg, active_clip
 
-    def sync_media_target(self, target_mode="photo_album", switch_page=True):
+    def sync_media_target(self, target_mode="photo_album", custom_name="", add_to_existing=False, switch_page=True):
         """
-        Explicit Dual Sync Dispatcher:
-        - 'photo_album'    : Generates/updates Photo Album (native PhotoAlbum + 1-Frame Still Strip)
-        - 'video_timeline' : Generates/updates Video Timeline (standard clip durations)
-        - 'both'           : Generates/updates both Photo Album (stills) and Video Timeline (clips)
+        Unified Media Target Dispatcher:
+        - 'photo_album'    : Creates Photo Album or adds selected photos to Photo Album (no folder created)
+        - 'video_timeline' : Creates or appends selected video clips to Video Timeline
         """
-        ctx = self.inspect_media_context()
-        if not ctx["project"]:
-            return False, "Tidak ada project DaVinci Resolve yang terbuka.", None
-
         mode = str(target_mode or "photo_album").lower()
         if mode == "video_timeline":
-            return self._sync_video_timeline_target(ctx, switch_page=switch_page)
-        if mode == "both":
-            ok_a, msg_a, clip_a = self._sync_photo_album_target(ctx, switch_page=False)
-            ctx2 = self.inspect_media_context()
-            ok_t, msg_t, clip_t = self._sync_video_timeline_target(ctx2, switch_page=switch_page)
-            if ok_a and ok_t:
-                return True, f"Album & Timeline siap: {msg_a} | {msg_t}", (clip_t or clip_a)
-            if ok_a:
-                return True, msg_a, clip_a
-            return ok_t, msg_t, clip_t
-        return self._sync_photo_album_target(ctx, switch_page=switch_page)
+            return self.create_or_sync_video_timeline(timeline_name=custom_name, switch_page=switch_page)
+        return self.create_photo_album_from_imported(
+            album_name=custom_name,
+            add_to_existing=add_to_existing,
+            require_selection=False,
+            switch_page=switch_page,
+        )
 
     def sync_active_photo_album(self, switch_to_color_page=True):
-        """Backward-compatible alias calling sync_media_target('photo_album')."""
-        return self.sync_media_target("photo_album", switch_page=switch_to_color_page)
+        """Backward-compatible alias calling create_photo_album_from_imported()."""
+        return self.create_photo_album_from_imported(switch_page=switch_to_color_page)
 
     def _jump_timeline_to_media_id(self, project, timeline, target_media_id):
         if not timeline or not target_media_id:
@@ -879,7 +1063,7 @@ class ResolveBridge:
                 pass
 
     # --------------------------------------------------------------------------
-    # Clip Identifiers & Metadata Camera Hint
+    # Clip Identifiers & Auto Camera Profile Hint
     # --------------------------------------------------------------------------
     @staticmethod
     def get_clip_uid(clip):
@@ -914,6 +1098,21 @@ class ResolveBridge:
             return " ".join(p for p in parts if p).strip()
         except Exception:
             return ""
+
+    def detect_recommended_camera_profile(self, clip):
+        """Suggest the best beginner-friendly Camera Profile label based on clip metadata or photo type."""
+        hint = self.detect_clip_camera_hint(clip)
+        if hint:
+            matched = resolve_camera_label(hint)
+            if matched != "Standar / Non-LOG (Rec.709)":
+                return matched
+        try:
+            mpi = clip.GetMediaPoolItem() if (clip and hasattr(clip, "GetMediaPoolItem")) else clip
+            if self.is_still_photo_mp_item(mpi):
+                return "Foto Kamera / HP (sRGB)"
+        except Exception:
+            pass
+        return "Standar / Non-LOG (Rec.709)"
 
     # --------------------------------------------------------------------------
     # Per-Clip State Storage
@@ -957,6 +1156,13 @@ class ResolveBridge:
                         state["hsl"] = base_hsl
                     else:
                         state[k] = loaded[k]
+            state["camera_profile"] = resolve_camera_label(state.get("camera_profile"))
+        else:
+            # Smart initial defaults for a brand-new ungraded photo or clip
+            rec_cam = self.detect_recommended_camera_profile(clip)
+            state["camera_profile"] = rec_cam
+            if rec_cam == "Foto Kamera / HP (sRGB)":
+                state["template_id"] = "photo_album_srgb"
 
         live_lut = self.read_node_lut(clip, NODE_LUT)
         if live_lut:
@@ -965,6 +1171,15 @@ class ResolveBridge:
                 matched = self.lut_catalog.find_by_resolve_lut_value(live_lut)
                 if matched:
                     state["lut_category"] = matched["category"]
+
+        # Detect if the clip already has CutFlow's 12 labeled nodes + OFX CST applied
+        if not state.get("cst_ofx_ready") and hasattr(clip, "GetNodeGraph"):
+            try:
+                graph = clip.GetNodeGraph()
+                if graph and self._graph_has_cutflow_cst_nodes(graph):
+                    state["cst_ofx_ready"] = True
+            except Exception:
+                pass
 
         return state
 
@@ -988,98 +1203,76 @@ class ResolveBridge:
             pass
 
     # --------------------------------------------------------------------------
-    # Automatic 5-Template Master .drx Capture & Base 12-Node Application
+    # Native 12-Node .drx Builder + Real OFX CST In/Out + Node Labels
     # --------------------------------------------------------------------------
+    def ensure_default_master_drx_files(self):
+        """Ensure the 3 default Master .drx files exist on disk with labels & OFX CST."""
+        generated = []
+        for tmpl_label, tmpl_info in MASTER_TEMPLATES.items():
+            cam_default = (
+                "Foto Kamera / HP (sRGB)"
+                if tmpl_info["id"] == "photo_album_srgb"
+                else "Standar / Non-LOG (Rec.709)"
+            )
+            dst = os.path.join(MASTER_TEMPLATES_DIR, tmpl_info["file"])
+            try:
+                build_cutflow_12node_drx(dst, template_label=tmpl_label, camera_label=cam_default)
+                generated.append(dst)
+            except Exception:
+                pass
+        return generated
+
     def get_available_drx_templates(self):
         if not os.path.isdir(MASTER_TEMPLATES_DIR):
             return []
         return sorted(f for f in os.listdir(MASTER_TEMPLATES_DIR) if f.lower().endswith(".drx"))
 
-    def resolve_drx_path(self, template_label, camera_label):
-        cam_info = resolve_camera_info(camera_label)
-        cam_override = cam_info.get("drx_override", "")
-        if cam_override:
-            cam_path = os.path.join(MASTER_TEMPLATES_DIR, cam_override)
-            if os.path.exists(cam_path):
-                return cam_path
-
+    def build_dynamic_drx_for_profile(self, template_label, camera_label, state=None):
+        """
+        Generate a tailored 12-node .drx file configured with the exact ResolveFX
+        Color Space Transform (CST IN on Node 01 + CST OUT on Node 11) and all 12 Node Labels!
+        """
         tmpl_info = resolve_template_info(template_label)
-        exact_path = os.path.join(MASTER_TEMPLATES_DIR, tmpl_info["file"])
-        if os.path.exists(exact_path):
-            return exact_path
+        cam_canon = resolve_camera_label(camera_label)
+        cam_slug = sanitize_filename(cam_canon, 32)
+        fname = f"CutFlow_{tmpl_info['id']}__{cam_slug}.drx"
 
-        existing = self.get_available_drx_templates()
-        if existing:
-            return os.path.join(MASTER_TEMPLATES_DIR, existing[0])
-        return exact_path
-
-    def capture_12node_base_to_all_templates(self, project, timeline, clip):
-        if not project or not clip:
-            return False, "Buka klip aktif di Color Page terlebih dahulu."
-
-        graph = clip.GetNodeGraph() if hasattr(clip, "GetNodeGraph") else None
-        num_nodes = int(graph.GetNumNodes() or 0) if (graph and hasattr(graph, "GetNumNodes")) else 0
-        if num_nodes < TOTAL_PIPELINE_NODES:
-            missing = TOTAL_PIPELINE_NODES - num_nodes
-            return (
-                False,
-                f"Klip baru memiliki {num_nodes}/12 Node. Tekan Alt+S {missing}x di Color Page hingga 12 Node, lalu klik Simpan .drx lagi.",
-            )
-
-        tl = timeline if (timeline and hasattr(timeline, "GrabStill")) else project.GetCurrentTimeline()
-        if not tl or not hasattr(tl, "GrabStill"):
-            return False, "Buka klip di Timeline pada Color Page untuk menyimpan template .drx."
-
-        gallery = project.GetGallery()
-        if not gallery:
-            return False, "Gagal mengakses Gallery Resolve untuk mengekspor .drx."
-
-        album = gallery.GetCurrentStillAlbum()
-        if not album:
-            albums = gallery.GetGalleryStillAlbums() or []
-            album = albums[0] if albums else gallery.CreateGalleryStillAlbum()
-        if not album:
-            return False, "Tidak dapat membuka Still Album di Gallery."
-
-        os.makedirs(MASTER_TEMPLATES_DIR, exist_ok=True)
-        temp_prefix = "_cutflow_capture_tmp"
-        for old_tmp in glob.glob(os.path.join(MASTER_TEMPLATES_DIR, f"{temp_prefix}*")):
+        for target_dir in (MASTER_TEMPLATES_DIR, TEMP_DIR, tempfile.gettempdir()):
             try:
-                os.remove(old_tmp)
-            except OSError:
-                pass
-
-        still = tl.GrabStill()
-        if not still:
-            return False, "GrabStill() gagal. Pastikan viewer Color Page sedang aktif."
-
-        try:
-            ok = album.ExportStills([still], MASTER_TEMPLATES_DIR, temp_prefix, "drx")
-        finally:
-            try:
-                album.DeleteStills([still])
+                out_path = os.path.join(target_dir, fname)
+                build_cutflow_12node_drx(
+                    out_path,
+                    template_label=template_label,
+                    camera_label=cam_canon,
+                    state=state,
+                )
+                if os.path.isfile(out_path):
+                    return out_path
             except Exception:
-                pass
+                continue
+        return os.path.join(MASTER_TEMPLATES_DIR, tmpl_info["file"])
 
-        exported_drxs = sorted(glob.glob(os.path.join(MASTER_TEMPLATES_DIR, f"{temp_prefix}*.drx")))
-        if not ok or not exported_drxs:
-            return False, "ExportStills ke format .drx gagal dijalankan oleh Resolve."
-
-        seed_drx = exported_drxs[0]
-        for tmpl_info in MASTER_TEMPLATES.values():
-            dst = os.path.join(MASTER_TEMPLATES_DIR, tmpl_info["file"])
-            shutil.copy2(seed_drx, dst)
-
-        for tmp_f in glob.glob(os.path.join(MASTER_TEMPLATES_DIR, f"{temp_prefix}*")):
-            try:
-                os.remove(tmp_f)
-            except OSError:
-                pass
-
-        return (
-            True,
-            "5 Template 12-Node (.drx) tersimpan permanen. Klip/foto berikutnya cukup 1 klik tanpa Alt+S.",
-        )
+    @staticmethod
+    def apply_node_labels(clip):
+        """
+        Apply all 12 Node Labels via Graph.SetNodeLabel when supported (Resolve 21.1.2+),
+        complementing the F6 protobuf node labels embedded inside the .drx for Resolve 21.0.x.
+        """
+        if not clip or not hasattr(clip, "GetNodeGraph"):
+            return False
+        graph = clip.GetNodeGraph()
+        if not graph or not hasattr(graph, "SetNodeLabel"):
+            return False
+        num = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else TOTAL_PIPELINE_NODES
+        applied = False
+        for idx, lbl in NODE_LABELS.items():
+            if idx <= num:
+                try:
+                    if graph.SetNodeLabel(idx, lbl):
+                        applied = True
+                except Exception:
+                    pass
+        return applied
 
     def apply_or_initialize_12node_master(
         self,
@@ -1088,26 +1281,37 @@ class ResolveBridge:
         state,
         auto_sync_album=True,
         sync_target_mode="photo_album",
+        album_name="",
+        apply_template_fx_defaults=True,
     ):
+        """
+        1-Click 12-Node Setup:
+        - Builds and applies native 12-node .drx with real ResolveFX CST IN (Node 01),
+          CST OUT (Node 11), NR (Node 02), Halation (Node 07), Glow (Node 08), and all 12 Node Labels!
+        - Preserves and re-applies the user's current sliders & LUT non-destructively!
+        """
         ctx = self.inspect_media_context()
         project = ctx["project"]
-        timeline = ctx["timeline"]
         clip = ctx["clip"]
 
         if not project:
             return False, "ERROR", "Tidak ada project DaVinci Resolve yang aktif."
 
-        if (clip is None or ctx["mode"] == "PHOTO_ALBUM_PENDING") and auto_sync_album:
-            if ctx["album_photo_items"] or ctx["selected_mp_items"] or ctx["folder_video_items"]:
-                ok_s, _, synced_clip = self.sync_media_target(sync_target_mode, switch_page=True)
+        if clip is None and auto_sync_album:
+            if ctx["selected_photo_items"] or ctx["album_photo_items"] or ctx["selected_mp_items"] or ctx["folder_video_items"]:
+                ok_s, _, synced_clip = self.sync_media_target(
+                    sync_target_mode,
+                    custom_name=album_name,
+                    switch_page=True,
+                )
                 if ok_s and synced_clip:
-                    _, timeline, clip = self.get_project_timeline_clip()
+                    _, _, clip = self.get_project_timeline_clip()
 
         if not clip:
             return (
                 False,
                 "ERROR",
-                "Belum ada klip/foto aktif. Pilih mode Sync di atas lalu klik Sync.",
+                "Belum ada foto/klip aktif. Buat/buka Photo Album atau Timeline terlebih dahulu.",
             )
 
         graph = clip.GetNodeGraph() if hasattr(clip, "GetNodeGraph") else None
@@ -1118,46 +1322,54 @@ class ResolveBridge:
             except Exception:
                 graph = None
         if not graph:
-            return False, "ERROR", "NodeGraph belum terbaca. Buka klip di Color Page."
+            return False, "ERROR", "NodeGraph belum terbaca. Buka foto/klip di Color Page."
 
-        self.ensure_system_luts_ready(project, force_refresh=True)
+        tmpl_canon = resolve_template_label(template_label)
+        cam_canon = resolve_camera_label(camera_label)
+        tmpl_info = resolve_template_info(tmpl_canon)
 
-        num_nodes = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else 0
-        drx_path = self.resolve_drx_path(template_label, camera_label)
+        state["template_id"] = tmpl_info["id"]
+        state["camera_profile"] = cam_canon
+        if apply_template_fx_defaults:
+            for k, val in tmpl_info["fx_defaults"].items():
+                state[k] = val
 
-        if os.path.exists(drx_path):
-            if not graph.ApplyGradeFromDRX(drx_path, 0):
-                return False, "ERROR", f"Gagal menerapkan template {os.path.basename(drx_path)}."
-            graph = clip.GetNodeGraph()
-            num_nodes = int(graph.GetNumNodes() or 12)
-        elif num_nodes < TOTAL_PIPELINE_NODES:
-            missing = TOTAL_PIPELINE_NODES - num_nodes
+        drx_path = self.build_dynamic_drx_for_profile(tmpl_canon, cam_canon, state=state)
+        applied_drx = False
+        if os.path.isfile(drx_path) and hasattr(graph, "ApplyGradeFromDRX"):
+            try:
+                applied_drx = bool(graph.ApplyGradeFromDRX(drx_path, 0))
+            except Exception:
+                applied_drx = False
+
+        if not applied_drx:
             return (
                 False,
-                "WARNING",
-                f"Setup awal 1x: Klip baru {num_nodes}/12 Node. Tekan Alt+S {missing}x di Color Page, lalu klik Terapkan 12-Node lagi.",
+                "ERROR",
+                f"Gagal menerapkan struktur 12-Node ({os.path.basename(drx_path)}) ke klip aktif.",
             )
 
-        tmpl_info = resolve_template_info(template_label)
-        state["template_id"] = tmpl_info["id"]
-        state["camera_profile"] = camera_label
-        for k, val in tmpl_info["fx_defaults"].items():
-            state[k] = val
-
-        self.apply_all_unlocked_nodes(clip, state, template_label=template_label, camera_label=camera_label, project=project)
+        state["cst_ofx_ready"] = True
+        self.apply_node_labels(clip)
+        self.apply_all_unlocked_nodes(
+            clip,
+            state,
+            template_label=tmpl_canon,
+            camera_label=cam_canon,
+            project=project,
+        )
         self.save_clip_state(clip, state)
 
-        auto_saved_note = ""
-        tl_for_grab = timeline if (timeline and hasattr(timeline, "GrabStill")) else project.GetCurrentTimeline()
-        if not self.get_available_drx_templates() and tl_for_grab and num_nodes >= TOTAL_PIPELINE_NODES:
-            ok_cap, _ = self.capture_12node_base_to_all_templates(project, tl_for_grab, clip)
-            if ok_cap:
-                auto_saved_note = " (5 file .drx otomatis disimpan)"
+        clip_title = "Klip"
+        try:
+            clip_title = clip.GetName() or "Klip"
+        except Exception:
+            pass
 
         return (
             True,
             "SUCCESS",
-            f"12-Node '{tmpl_info['id']}' aktif pada '{clip.GetName()}'.{auto_saved_note}",
+            f"12-Node berlabel + CST ({cam_canon} -> {tmpl_canon}) aktif pada '{clip_title}'.",
         )
 
     # --------------------------------------------------------------------------
@@ -1172,6 +1384,25 @@ class ResolveBridge:
             for t in tools:
                 tl = str(t).lower()
                 if any(k in tl for k in ("transform", "cst", "dctl", "halation", "glow", "noise", "ofx", "resolvefx")):
+                    return True
+        except Exception:
+            pass
+        return False
+
+    @classmethod
+    def _graph_has_cutflow_cst_nodes(cls, graph):
+        if not graph:
+            return False
+        try:
+            num = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else 0
+            if num < TOTAL_PIPELINE_NODES:
+                return False
+            if cls._node_has_ofx_or_dctl(graph, NODE_CST_IN) and cls._node_has_ofx_or_dctl(graph, NODE_CST_OUT):
+                return True
+            if hasattr(graph, "GetNodeLabel"):
+                lbl1 = str(graph.GetNodeLabel(NODE_CST_IN) or "").strip().upper()
+                lbl11 = str(graph.GetNodeLabel(NODE_CST_OUT) or "").strip().upper()
+                if "CST" in lbl1 and "CST" in lbl11:
                     return True
         except Exception:
             pass
@@ -1239,7 +1470,12 @@ class ResolveBridge:
             pass
         return ""
 
-    def apply_node01_and_11_cst(self, clip, template_label, camera_label, project=None):
+    def apply_node01_and_11_cst(self, clip, template_label, camera_label, state=None, project=None):
+        """
+        Ensure Node 01 (CST IN) and Node 11 (CST OUT) are active.
+        When real ResolveFX Color Space Transform is installed via CutFlow's native .drx
+        (`cst_ofx_ready=True`), never attach a `.cube` LUT on Node 01/11 (prevents double CST!).
+        """
         if not clip or not hasattr(clip, "GetNodeGraph"):
             return
         graph = clip.GetNodeGraph()
@@ -1249,8 +1485,22 @@ class ResolveBridge:
         if num_nodes < NODE_CST_OUT:
             return
 
-        self.ensure_system_luts_ready(project)
+        has_native_ofx_cst = (
+            bool(state and state.get("cst_ofx_ready"))
+            or self._graph_has_cutflow_cst_nodes(graph)
+        )
+        if has_native_ofx_cst:
+            for idx in (NODE_CST_IN, NODE_CST_OUT):
+                try:
+                    graph.SetNodeEnabled(idx, True)
+                except Exception:
+                    pass
+                if self.read_node_lut(clip, idx):
+                    self._set_graph_lut(clip, idx, "")
+            return
 
+        # Fallback only for legacy non-DRX manual node graphs lacking OFX CST
+        self.ensure_system_luts_ready(project)
         cam_cfg = resolve_camera_info(camera_label)
         tmpl_cfg = resolve_template_info(template_label)
 
@@ -1348,12 +1598,15 @@ class ResolveBridge:
             "Saturation": f"{cdl_sat:.5f}",
         }))
 
-    def apply_node07_08_postfx_fallbacks(self, clip, project=None):
+    def apply_node07_08_postfx_fallbacks(self, clip, state=None, project=None):
         if not clip or not hasattr(clip, "GetNodeGraph"):
             return
         graph = clip.GetNodeGraph()
         if not graph:
             return
+        if (state and state.get("cst_ofx_ready")) or self._graph_has_cutflow_cst_nodes(graph):
+            return
+
         num_nodes = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else 0
         self.ensure_system_luts_ready(project)
 
@@ -1397,7 +1650,6 @@ class ResolveBridge:
     def apply_node10_tone_live_cdl(self, clip, state):
         if not clip or state.get("lock_tone") or not hasattr(clip, "SetCDL"):
             return False
-        # Clear any previously baked precision LUT on N10 so CDL doesn't stack on top of a baked LUT
         if self.read_node_lut(clip, NODE_TONE):
             self._set_graph_lut(clip, NODE_TONE, "")
 
@@ -1461,7 +1713,7 @@ class ResolveBridge:
             try:
                 os.makedirs(candidate, exist_ok=True)
                 probe = os.path.join(candidate, ".wtest")
-                with open(probe, "w") as f:
+                with open(probe, "w", encoding="utf-8") as f:
                     f.write("1")
                 os.remove(probe)
                 return candidate
@@ -1477,6 +1729,7 @@ class ResolveBridge:
             return
         num_nodes = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else 12
         toggle_map = {
+            NODE_CST_IN: True,
             NODE_NR: bool(state.get("nr_on", False)),
             NODE_WB: True,
             NODE_EXPOSURE: True,
@@ -1486,6 +1739,7 @@ class ResolveBridge:
             NODE_GLOW: bool(state.get("glow_on", False)),
             NODE_HSL: bool(state.get("hsl_on", True)),
             NODE_TONE: bool(state.get("tone_on", True)),
+            NODE_CST_OUT: True,
             NODE_LUT: bool(state.get("lut_on", True)),
         }
         for idx, enabled in toggle_map.items():
@@ -1495,13 +1749,46 @@ class ResolveBridge:
                 except Exception:
                     pass
 
+    def set_before_after_bypass(self, clip, state, bypass_grade=False):
+        """
+        Pocket Grade-style Before / After live toggle:
+        - `bypass_grade=True` (BEFORE): Disables grading nodes N02..N10 & N12 while keeping
+          N01 (CST IN) and N11 (CST OUT) active so LOG/Camera footage stays properly normalized!
+        - `bypass_grade=False` (AFTER): Restores all grading nodes according to `state`.
+        """
+        if not clip or not hasattr(clip, "GetNodeGraph"):
+            return False
+        graph = clip.GetNodeGraph()
+        if not graph:
+            return False
+        num_nodes = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else 0
+        if num_nodes <= 0:
+            return False
+
+        if not bypass_grade:
+            self.apply_node_toggles(clip, state)
+            return True
+
+        if num_nodes >= NODE_CST_OUT:
+            for idx in range(1, num_nodes + 1):
+                keep_on = idx in (NODE_CST_IN, NODE_CST_OUT)
+                try:
+                    graph.SetNodeEnabled(idx, keep_on)
+                except Exception:
+                    pass
+        else:
+            for idx in range(1, num_nodes + 1):
+                try:
+                    graph.SetNodeEnabled(idx, False)
+                except Exception:
+                    pass
+        return True
+
     def apply_node12_lut(self, clip, lut_path_or_rel, state=None, project=None):
         if not clip:
             return False
         if state and state.get("lock_lut"):
             return False
-        if project:
-            self.ensure_system_luts_ready(project)
 
         ok = self._set_graph_lut(clip, NODE_LUT, lut_path_or_rel)
         if not ok and project:
@@ -1536,8 +1823,8 @@ class ResolveBridge:
         if not clip:
             return
         if template_label and camera_label:
-            self.apply_node01_and_11_cst(clip, template_label, camera_label, project=project)
-        self.apply_node07_08_postfx_fallbacks(clip, project=project)
+            self.apply_node01_and_11_cst(clip, template_label, camera_label, state=state, project=project)
+        self.apply_node07_08_postfx_fallbacks(clip, state=state, project=project)
         self.apply_node03_wb(clip, state)
         self.apply_node04_exposure(clip, state)
         self.apply_node05_contrast(clip, state)
@@ -1551,48 +1838,44 @@ class ResolveBridge:
         if not state.get("lock_lut"):
             if state.get("lut_rel_path"):
                 self.apply_node12_lut(clip, state["lut_rel_path"], state, project=project)
-            elif not state.get("lut_on", True):
-                pass
 
     def inspect_12node_diagnostics(self, clip):
         if not clip:
-            return ["(Belum ada klip/foto aktif untuk diinspeksi)"]
+            return ["(Belum ada foto/klip aktif untuk dicek)"]
         graph = clip.GetNodeGraph() if hasattr(clip, "GetNodeGraph") else None
         if not graph:
             return ["(NodeGraph tidak tersedia - buka Color Page)"]
         num = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else 0
-        lines = [f"Active Node Count: {num} / {TOTAL_PIPELINE_NODES}"]
+        lines = [f"Jumlah Node Aktif: {num} / {TOTAL_PIPELINE_NODES}"]
         for idx in range(1, min(num, TOTAL_PIPELINE_NODES) + 1):
-            role = NODE_LABELS.get(idx, f"Node {idx}")
-            tools = []
-            try:
-                if hasattr(graph, "GetToolsInNode"):
-                    tools = graph.GetToolsInNode(idx) or []
-            except Exception:
-                pass
+            live_lbl = ""
+            if hasattr(graph, "GetNodeLabel"):
+                try:
+                    live_lbl = str(graph.GetNodeLabel(idx) or "").strip()
+                except Exception:
+                    live_lbl = ""
+            role = live_lbl or NODE_LABELS.get(idx, f"Node {idx}")
+            hint = NODE_PARAM_HINTS.get(idx, "")
             lut = self.read_node_lut(clip, idx)
-            lut_short = os.path.basename(lut) if lut else "-"
-            tools_str = ", ".join(tools) if tools else "CDL/Base"
-            lines.append(f"N{idx:02d} [{role:<15}] {tools_str:<16} | LUT: {lut_short}")
+            lut_note = f" | LUT: {os.path.basename(lut)}" if lut else ""
+            lines.append(f"#{idx:02d} [{role}] -> {hint}{lut_note}")
         if num < TOTAL_PIPELINE_NODES:
-            lines.append(f"! Kurang {TOTAL_PIPELINE_NODES - num} node menuju struktur 12-Node.")
+            lines.append(f"! Klik 'Pasang 12-Node + CST' di Tab 1 untuk melengkapi {TOTAL_PIPELINE_NODES} Node.")
         return lines
 
     # --------------------------------------------------------------------------
-    # True Clean Base Still Capture & Permanent LUT Save (Fixes Copy Preset Bug #2!)
+    # True Clean Base Still Capture & CutFlow_xxxxxx.cube Permanent LUT Save
     # --------------------------------------------------------------------------
     def export_clean_source_still(self, project, clip, out_png_path):
         """
-        Captures the TRUE ungraded camera-normalized base image by temporarily bypassing ALL
-        grading nodes N02..N10 and N12 (leaving ONLY N01 CST_IN and N11 CST_OUT active!).
-        Prevents Copy Preset from ever double-applying previous WB, Exposure, Contrast, Tone, or LUTs!
+        Captures the TRUE ungraded camera-normalized base image by temporarily bypassing
+        grading nodes N02..N10 and N12 (leaving ONLY N01 CST IN and N11 CST OUT active!).
         """
         if not project or not clip:
             return False
         graph = clip.GetNodeGraph() if hasattr(clip, "GetNodeGraph") else None
         state = self.load_clip_state(clip)
 
-        # Map expected restore states for every grading node
         restore_states = {
             NODE_NR: bool(state.get("nr_on", False)),
             NODE_WB: True,
@@ -1609,7 +1892,6 @@ class ResolveBridge:
         num = int(graph.GetNumNodes() or 0) if (graph and hasattr(graph, "GetNumNodes")) else 0
         if graph and num > 0:
             if num >= NODE_CST_OUT:
-                # Keep N01 (CST_IN) and N11 (CST_OUT) enabled; disable N02..N10 and N12..num
                 for idx in range(1, num + 1):
                     if idx in (NODE_CST_IN, NODE_CST_OUT):
                         continue
@@ -1618,7 +1900,6 @@ class ResolveBridge:
                     except Exception:
                         pass
             else:
-                # Non-12-node clip: temporarily bypass all existing nodes for raw base capture
                 for idx in range(1, num + 1):
                     try:
                         graph.SetNodeEnabled(idx, False)
@@ -1652,29 +1933,58 @@ class ResolveBridge:
         return os.path.exists(out_png_path)
 
     def save_permanent_lut(self, project, src_cube_path, custom_name):
+        """
+        Save a .cube LUT permanently using the standardized `CutFlow_xxxxxx.cube` template,
+        updating its `TITLE "CutFlow_xxxxxx"` header and refreshing Resolve + LutCatalog!
+        """
         if not src_cube_path or not os.path.exists(src_cube_path):
-            return False, "Jalankan Copy Preset dengan mode Residual .cube terlebih dahulu."
-        clean = sanitize_filename(custom_name, 56)
-        if not clean.lower().endswith(".cube"):
-            clean += ".cube"
+            return False, "Pasang LUT atau jalankan Copy Warna Referensi terlebih dahulu."
+
+        cutflow_fname = format_cutflow_lut_filename(custom_name or "Custom")
+        cutflow_stem = os.path.splitext(cutflow_fname)[0]
+
+        try:
+            with open(src_cube_path, "r", encoding="utf-8", errors="ignore") as f:
+                raw_lines = f.readlines()
+        except Exception as exc:
+            return False, f"Gagal membaca file LUT sumber: {exc}"
+
+        out_lines = []
+        replaced_title = False
+        for line in raw_lines:
+            if not replaced_title and line.strip().upper().startswith("TITLE"):
+                out_lines.append(f'TITLE "{cutflow_stem}"\n')
+                replaced_title = True
+            else:
+                out_lines.append(line)
+        if not replaced_title:
+            out_lines.insert(0, f'TITLE "{cutflow_stem}"\n')
 
         target_dir = INSTALLED_CUTFLOW_COPY_DIR
+        dest = os.path.join(target_dir, cutflow_fname)
         try:
             os.makedirs(target_dir, exist_ok=True)
-            dest = os.path.join(target_dir, clean)
-            shutil.copy2(src_cube_path, dest)
-        except PermissionError:
+            with open(dest, "w", encoding="utf-8", newline="\n") as f:
+                f.writelines(out_lines)
+        except OSError:
             target_dir = USER_CUSTOM_LUTS_DIR
             os.makedirs(target_dir, exist_ok=True)
-            dest = os.path.join(target_dir, clean)
-            shutil.copy2(src_cube_path, dest)
+            dest = os.path.join(target_dir, cutflow_fname)
+            with open(dest, "w", encoding="utf-8", newline="\n") as f:
+                f.writelines(out_lines)
 
         if project:
             try:
                 project.RefreshLUTList()
             except Exception:
                 pass
-        return True, f"LUT disimpan ke: {dest}"
+        if self.lut_catalog:
+            try:
+                self.lut_catalog.refresh()
+            except Exception:
+                pass
+
+        return True, f"LUT tersimpan sebagai '{cutflow_fname}' ({target_dir})."
 
     # --------------------------------------------------------------------------
     # Global 60fps Performance Mode & Selective Sync (Timeline + Photo Album!)
@@ -1702,7 +2012,7 @@ class ResolveBridge:
                 st = self.load_clip_state(c)
                 for n_idx, key, fallback in (
                     (NODE_NR, "nr_on", False),
-                    (NODE_HALATION, "halation_on", True),
+                    (NODE_HALATION, "halation_on", False),
                     (NODE_GLOW, "glow_on", False),
                 ):
                     if n_idx <= num:
@@ -1736,7 +2046,7 @@ class ResolveBridge:
 
         src_uid = self.get_clip_uid(source_clip)
         src_cam = self.detect_clip_camera_hint(source_clip)
-        drx_path = self.resolve_drx_path(template_label, camera_label)
+        drx_path = self.build_dynamic_drx_for_profile(template_label, camera_label, state=source_state)
 
         targets = self._iter_container_gradeable_items(
             container, scope=scope, src_uid=src_uid, src_cam=src_cam
@@ -1744,15 +2054,19 @@ class ResolveBridge:
 
         synced_count = 0
         for dst in targets:
-            graph = dst.GetNodeGraph() if hasattr(dst, "GetNodeGraph") else None
-            if sync_master and graph and os.path.exists(drx_path):
-                num = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else 0
-                if num < TOTAL_PIPELINE_NODES:
-                    graph.ApplyGradeFromDRX(drx_path, 0)
-                self.apply_node01_and_11_cst(dst, template_label, camera_label, project=project)
-                self.apply_node07_08_postfx_fallbacks(dst, project=project)
-
             dst_state = self.load_clip_state(dst)
+            graph = dst.GetNodeGraph() if hasattr(dst, "GetNodeGraph") else None
+            if sync_master and graph and os.path.isfile(drx_path):
+                num = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else 0
+                if num < TOTAL_PIPELINE_NODES or not dst_state.get("cst_ofx_ready"):
+                    if hasattr(graph, "ApplyGradeFromDRX") and graph.ApplyGradeFromDRX(drx_path, 0):
+                        dst_state["cst_ofx_ready"] = True
+                        dst_state["template_id"] = source_state.get("template_id", "full_postprod")
+                        dst_state["camera_profile"] = source_state.get("camera_profile", camera_label)
+                        self.apply_node_labels(dst)
+                self.apply_node01_and_11_cst(dst, template_label, camera_label, state=dst_state, project=project)
+                self.apply_node07_08_postfx_fallbacks(dst, state=dst_state, project=project)
+
             if sync_wb and not dst_state.get("lock_wb"):
                 dst_state["temp"] = source_state["temp"]
                 dst_state["tint"] = source_state["tint"]

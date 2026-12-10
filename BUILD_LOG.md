@@ -4,6 +4,27 @@ Catatan teknis proses perancangan, audit aset, verifikasi mesin warna, bundling,
 
 ---
 
+## Build Entry `#005` - `CutFlow Studio v1.3.1` (2026-12-10 +07:00)
+
+### 1. Perbaikan Pemisahan Asli `Photo Album` vs `Timeline` di DaVinci Resolve 21
+1. **Audit Database & Binary DaVinci Resolve `21.0.4.0005`:**
+   - Mengonfirmasi bahwa item **Photo Album** asli di Media Pool DaVinci Resolve 21 disimpan sebagai `Sm2MpPhotoAlbumClip` (ikon tumpukan foto, memiliki `Sm2Sequence` internal tanpa baris di tabel `Sm2Timeline`), sedangkan **Timeline** disimpan sebagai `Sm2MpTimelineClip` + `Sm2Timeline` (ikon strip timeline `[===]`).
+   - Karena `SmMediaPoolScriptProxy` pada DaVinci Resolve `21.0.4.0005` belum mengekspos `CreatePhotoAlbumFromClips`, fallback ke `CreateEmptyTimeline` / `CreateTimelineFromClips` di `v1.3.0` membuat objek Timeline biasa ketika pengguna memilih Photo Album.
+2. **Native DaVinci Resolve Photo Album Driver (`src/core/photo_album_driver.py`) & Pemisahan Mode:**
+   - Menghapus total fallback pembuatan Timeline dari `ResolveBridge.create_photo_album_from_imported()` sehingga mode **`Photo Album`** tidak pernah lagi membuat Timeline atau subfolder (`AddSubFolder`).
+   - Membangun `photo_album_driver.py` berbasis 64-bit Windows `ctypes` `IUIAutomation` (Per-Monitor DPI Aware) + AppleScript macOS yang mengeksekusi alur native DaVinci Resolve pada `mediaPoolClipView`: `Create New Photo Album Using Selected Clips...` -> `UiPhotoNewPhotoAlbumDlg` (`lineEditName` + `btnCreate`), serta mendukung penambahan foto ke Photo Album yang sudah ada melalui `Add Photo(s) to Album` -> `<NamaAlbum>` (dengan prioritas API native `CreatePhotoAlbumFromClips` apabila tersedia di Resolve `21.1.2+`).
+   - Menambahkan deteksi kontainer `is_photo_album_mp_item()` dan `_get_all_sm2timeline_names()` di `resolve_bridge.py` agar daftar Photo Album dan Timeline tidak pernah bercampur, serta menyempurnakan pemilih eksplisit **`Photo Album`** (`+ Photo Album` / `+ Tambah Foto`) vs **`Timeline`** (`+ Timeline`) di header `panel_app.py`.
+
+---
+
+## Build Entry `#004` - `CutFlow Studio v1.3.0` (2026-12-09 +07:00)
+
+- **Native `.drx` Generator (`src/color_engine/drx_builder.py`):** Menyematkan **ResolveFX Color Space Transform v2** asli (`com.blackmagicdesign.resolvefx.colorspacetransformv2`) pada Node 01 (`CST IN`) dan Node 11 (`CST OUT`), serta **12 Node Label (`F6`)** lengkap pada seluruh 5 Master `.drx`.
+- **Standarisasi 101 Built-in LUT (`CutFlow_xxxxxx.cube`):** Merename seluruh 101 file `.cube` di `LUT CutFlow/` beserta header `TITLE "CutFlow_..."` dan pembersihan lawas otomatis di installer.
+- **Penyederhanaan UI Pemula & CopyCat Copy Preset:** Tab disederhanakan menjadi `Setup`, `Dasar`, `Warna`, `LUT`, `Batch`; Tab 4 (`LUT`) disederhanakan menjadi 3 langkah jelas; ditambah fitur `Before / After`, `Restore`, dan ekstraksi Copy Preset bergaya CopyCat (Lab chroma-weighted + multi-anchor PCHIP).
+
+---
+
 ## Build Entry `#003` - `CutFlow Studio v1.2.0` (2026-12-09 00:47 +07:00)
 
 ### 1. Perbaikan Arsitektur & Fitur Berdasarkan Evaluasi Penggunaan `v1.1.0`

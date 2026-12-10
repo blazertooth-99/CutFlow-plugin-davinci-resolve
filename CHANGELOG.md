@@ -4,6 +4,52 @@ Seluruh perubahan penting, perbaikan bug, pembaruan mesin warna, dan perombakan 
 
 ---
 
+## [1.3.1] - 2026-12-10
+
+### Ringkasan Rilis (`CutFlow Studio v1.3.1` - True Native DaVinci Resolve `Photo Album` vs `Timeline` Separation)
+Rilis perbaikan `v1.3.1` menyempurnakan fitur tambah **Photo Album** agar 100% menghasilkan objek **Photo Album asli DaVinci Resolve 21** (`Sm2MpPhotoAlbumClip` berikon tumpukan foto, bukan objek Timeline), sehingga pengguna dapat memilih secara eksplisit antara menambah **Photo Album** atau **Timeline** persis seperti menu native DaVinci Resolve.
+
+### Fixed & Improved (Perbaikan & Penyempurnaan `v1.3.1`)
+- **Pembuatan Objek `Photo Album` Asli DaVinci Resolve (`src/core/photo_album_driver.py`, `src/core/resolve_bridge.py`):**
+  - Menghapus fallback `CreateEmptyTimeline` / `CreateTimelineFromClips` dari mode **Photo Album** yang sebelumnya membuat hasil tambah Photo Album tetap berwujud Timeline (`Sm2MpTimelineClip`).
+  - Menambahkan driver native **Photo Album** berbasis **Windows UI Automation (`UIAutomationCore.dll` / Qt5 `QWindowsUiaMainProvider`)** + dukungan API `PhotoAlbum` native Resolve 21.1+ yang langsung menjalankan alur resmi DaVinci Resolve pada foto terpilih di Media Pool:
+    - **`Create New Photo Album Using Selected Clips...`** -> mengisi dialog native `UiPhotoNewPhotoAlbumDlg` (`lineEditName` + `btnCreate`) untuk membuat objek **`Sm2MpPhotoAlbumClip` (`Photo Album`)** baru dengan ikon tumpukan foto asli DaVinci Resolve.
+    - **`Add Photo(s) to Album`** -> menambahkan foto terpilih ke dalam objek **Photo Album** yang sudah ada tanpa membuat Timeline maupun folder baru.
+- **Pemisahan Tegas Pilihan `Photo Album` vs `Timeline` (`src/ui/panel_app.py`, `src/core/constants.py`):**
+  - Dropdown atas kini menyajikan dua pilihan jelas seperti menu DaVinci Resolve:
+    - **`Photo Album`** (`+ Photo Album` / `+ Tambah Foto`) -> membuat atau menambah **Photo Album** asli DaVinci Resolve dengan profil warna otomatis **Foto sRGB**.
+    - **`Timeline`** (`+ Timeline`) -> membuat atau menambah **Timeline** standar DaVinci Resolve (`CreateTimelineFromClips` / `AppendToTimeline`).
+  - Deteksi `is_photo_album_mp_item` dan `list_existing_photo_album_names` kini membedakan `Sm2MpPhotoAlbumClip` dari `Sm2Timeline` secara akurat sehingga daftar Photo Album tidak pernah tercampur dengan Timeline.
+
+---
+
+## [1.3.0] - 2026-12-09
+
+### Ringkasan Rilis (`CutFlow Studio v1.3.0` - Native ResolveFX CST In/Out + 12 Node Labels, Selection-First Photo Album, `CutFlow_xxxxxx` LUTs & Beginner-Friendly CopyCat UI)
+Rilis `v1.3.0` menyelesaikan tujuh pembaruan utama untuk penyempurnaan pengalaman pemula maupun colorist profesional, terinspirasi dari alur praktis **Pocket Grade / CopyCat**:
+
+### Added & Improved (Fitur Baru & Optimalisasi)
+- **Native Pure-Python 12-Node `.drx` Generator (`src/color_engine/drx_builder.py`):**
+  - Menghasilkan file `.drx` asli DaVinci Resolve 21 lengkap dengan efek **ResolveFX `Color Space Transform` (`com.blackmagicdesign.resolvefx.colorspacetransformv2`)** yang benar-benar terpasang dan terkonfigurasi otomatis pada **Node 01 (`CST IN`: Kamera -> DaVinci Wide Gamut / Intermediate)** dan **Node 11 (`CST OUT`: DWG/DI -> Rec.709 2.4 / Foto sRGB)**.
+  - Menyertakan *keyed OFX instance binding* (`OfxImageEffectContextFilter_<clipVersionDbId>_<nodeId>`) sehingga seluruh parameter CST terikat sempurna di DaVinci Resolve 21 tanpa perlu menekan `Alt+S` manual atau menyimpan `.drx` awal.
+  - Memasang efek **Studio Motion Effects Spatial NR** di Node 02, **ResolveFX Halation** di Node 07, dan **ResolveFX Glow** di Node 08 dalam tata letak grid 2x6 yang rapi.
+- **Node Label Jelas pada Seluruh 12 Node di Node Graph:**
+  - Setiap node kini otomatis menampilkan label peruntukan parameternya langsung di *Node Graph* DaVinci Resolve: `#01 CST IN`, `#02 DENOISE (NR)`, `#03 WHITE BALANCE`, `#04 EXPOSURE`, `#05 CONTRAST`, `#06 SATURATION`, `#07 HALATION`, `#08 GLOW`, `#09 HSL COLOR`, `#10 TONE`, `#11 CST OUT`, `#12 CREATIVE LUT`.
+- **Alur Pembuatan Photo Album Sesuai Flow Manual Resolve (Tanpa Generate Folder):**
+  - Menghapus pembuatan folder/bin otomatis (`AddSubFolder`) di Media Pool.
+  - Mengikuti alur natural pengguna: **Import beberapa foto -> Select foto di Media Pool -> Ketik nama Photo Album (`EdtAlbumName`) -> Klik `+ Buat Album` (atau `+ Tambah Foto` untuk menambahkan foto terpilih ke Photo Album yang sudah ada)**.
+- **Standarisasi Penamaan Seluruh LUT ke Template `CutFlow_xxxxxx.cube`:**
+  - Seluruh **101 LUT bawaan** di 13 kategori serta setiap LUT hasil **Copy Preset** dan **Simpan LUT** kini memakai format baku `CutFlow_<NamaPreset>.cube` (beserta header `TITLE "CutFlow_<NamaPreset>"`) sehingga mudah dikenali di daftar LUT DaVinci Resolve.
+- **Penyederhanaan Tab ke-4 (`LUT`) & Seluruh Pilihan Menu Ramah Pemula:**
+  - **Tab ke-4 (`LUT`) Lebih Simple:** Menampilkan status LUT aktif, pilihan kategori ramah pemula (*Dark Aesthetic*, *Fuji Film*, *Portrait*, *LUT Saya*, dll.), *live preview* otomatis saat memilih `CutFlow_xxxxxx` dari dropdown atau tombol `< Sebelumnya` / `Berikutnya >`, 3 tombol rekomendasi Copy Preset, serta fitur **Simpan LUT (`CutFlow_xxxxxx.cube`)** yang dapat membakar grade aktif kapan saja.
+  - **Menu Lebih Sederhana:** Pilihan kamera dan output disederhanakan menggunakan bahasa sehari-hari, perubahan `8 Warna (HSL)` langsung teraplikasi otomatis tanpa tombol ekstra, serta dilengkapi sakelar **`Before/After`** (membandingkan gambar asli CST vs hasil grade) dan tombol **`Restore`** pasca Copy Warna ala *Pocket Grade / CopyCat*.
+
+### Fixed (Perbaikan Bug)
+- **Pencegahan Double-CST pada Node 01 & Node 11:** Saat efek native ResolveFX CST aktif dari generator `.drx`, engine tidak lagi menumpuk file `.cube` CST di Node 01/11.
+- **Simetri Gamma `sRGB` pada Copy Preset Photo Album:** Memperbaiki simulator pipeline DWG (`out_srgb=True`) agar mendekode sumber still menggunakan kurva `sRGB` yang simetris dengan output `CST OUT sRGB`.
+
+---
+
 ## [1.2.0] - 2026-12-09
 
 ### Ringkasan Rilis (`CutFlow Studio v1.2.0` - Dual Sync Photo Album/Timeline, DWG Pipeline-Aware Copy Preset & Compact AntiSlop Darkroom UI)

@@ -1,19 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.2.0 - DWG Pipeline-Aware Copy Preset Solver & Filmic Residual LUT Baker
+CutFlow Studio v1.3.0 - DWG Pipeline-Aware CopyCat Preset Solver & Filmic Residual LUT Baker
 
-Fixes all v1.0/v1.1 Copy Preset quality issues:
-1. Illuminant-weighted (achromatic-priority) White Balance estimation so large colored subjects
-   (foliage, clothing, close-up skin) never hijack global Temp/Tint.
-2. Composition-invariant Exposure, Contrast, and Matte Offset estimation so dark-background
-   references never crush bright scenes.
-3. Full 8-Channel Perceptual HSL (Node 09) + Vibrance & 4-Zone Tone (Node 10) decomposition.
-4. Exact vectorized DaVinci Wide Gamut / DaVinci Intermediate forward simulation of Nodes 01..11
-   so Node 10 Tone and Node 12 LUT NEVER double-apply the same curve.
-5. Monotonic PCHIP 5-anchor filmic curve + bounded 3-zone split-toning + 3D lattice smoothing
-   for Node 12 (.cube), eliminating MKL covariance hue flips, clipping, and banding.
-6. LUT-aware compensation when pairing with a built-in LUT CutFlow preset (Mode 1), preventing
-   overcooked double-contrast / double-saturation.
+Upgrades in v1.3.0:
+1. Exact sRGB-in / sRGB-out symmetry for Photo Album Copy Preset (`out_srgb=True`), eliminating
+   2.4 vs sRGB toe gamma drift on still photos.
+2. Standardized `CutFlow_xxxxxx.cube` naming and `TITLE` header on generated residual LUTs.
+3. Pocket Grade / CopyCat-style `recipe_summary` readout so beginners immediately see which
+   sliders (WB, Exposure, Contrast, Tone, HSL, LUT) were populated and can tweak them live.
 """
 
 import os
@@ -25,6 +19,8 @@ try:
     HAS_IMAGE_DEPS = True
 except ImportError:
     HAS_IMAGE_DEPS = False
+
+from ..core.constants import HSL_CHANNELS, format_cutflow_lut_filename
 
 
 # ==============================================================================
@@ -266,8 +262,8 @@ def simulate_dwg_pipeline_np(src_rgb, params, include_hsl=True, include_tone=Tru
     mat_in = np.asarray(_MAT_REC709_TO_DWG_NP, dtype=np.float32)
     mat_out = np.asarray(_MAT_DWG_TO_REC709_NP, dtype=np.float32)
 
-    # Node 01: CST_IN (Rec.709 -> Linear -> DWG -> DaVinci Intermediate)
-    lin_in = _rec709_to_linear(src_rgb)
+    # Node 01: CST_IN (Rec.709 or sRGB -> Linear -> DWG -> DaVinci Intermediate)
+    lin_in = _srgb_to_linear(src_rgb) if out_srgb else _rec709_to_linear(src_rgb)
     dwg_lin = np.maximum(0.0, lin_in @ mat_in.T)
     di = _lin_to_di(dwg_lin)
 
@@ -927,10 +923,9 @@ def decompose_reference_to_12nodes(
     )
     params.update(fx_flags)
 
-    # 2. Rank Top-3 Built-in LUT CutFlow presets against the FULL desired look (not just residual!)
+    # 2. Rank Top-3 Built-in CutFlow_xxxxxx LUT presets against the FULL desired look
     #    on the 4x4x4 (64-patch) canonical Oklab test grid!
     top_lut_matches = []
-    full_look_fn = _build_filmic_residual_fn(src_2d, ref_2d, strength=min(1.0, strength * 1.05), protect_skin=protect_skin)
     if lut_catalog is not None:
         p4 = np.array([0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0], dtype=np.float32)
         bg, gg, rg = np.meshgrid(p4, p4, p4, indexing="ij")
@@ -977,9 +972,10 @@ def decompose_reference_to_12nodes(
         out_grid = out_3d.reshape(-1, 3)
 
         os.makedirs(os.path.dirname(out_residual_cube_path), exist_ok=True)
-        with open(out_residual_cube_path, "w", encoding="utf-8") as f:
-            f.write('TITLE "CutFlow v1.2 Filmic Residual (Post-CST Rec709)"\n')
-            f.write("# Input/Output: Rec.709 / sRGB gamma-encoded. Pasang di Node 12 SESUDAH CST Out\n")
+        cube_title = os.path.splitext(format_cutflow_lut_filename(os.path.basename(out_residual_cube_path)))[0]
+        with open(out_residual_cube_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(f'TITLE "{cube_title}"\n')
+            f.write("# CutFlow Studio v1.3 - Post-CST Rec.709 / sRGB Creative Residual (Node 12)\n")
             f.write(f"LUT_3D_SIZE {lut_size}\n")
             f.write("DOMAIN_MIN 0.0 0.0 0.0\n")
             f.write("DOMAIN_MAX 1.0 1.0 1.0\n\n")
@@ -987,8 +983,65 @@ def decompose_reference_to_12nodes(
             f.writelines(lines)
         written_cube = out_residual_cube_path
 
+    # Build beginner-friendly CopyCat recipe summary
+    active_hsl_names = []
+    ch_label_map = {k: lbl.split("(")[0].strip() for k, lbl in HSL_CHANNELS}
+    for ch_k, ch_vals in (params.get("hsl") or {}).items():
+        mag = abs(ch_vals.get("h", 0)) + abs(ch_vals.get("s", 0)) + abs(ch_vals.get("l", 0))
+        if mag >= 8:
+            active_hsl_names.append((mag, ch_label_map.get(ch_k, ch_k)))
+    active_hsl_names.sort(reverse=True)
+    hsl_tag = ", ".join(nm for _, nm in active_hsl_names[:2]) if active_hsl_names else "Netral"
+
+    lut_tag = "Tanpa LUT"
+    if lut_mode_idx == 0 and written_cube:
+        lut_tag = os.path.splitext(os.path.basename(written_cube))[0]
+    elif lut_mode_idx == 1 and top_lut_matches:
+        lut_tag = top_lut_matches[0]["cutflow_name"]
+
+    recipe_summary = (
+        f"WB {params['temp']:+.0f}K | Exp {params['exposure']:+.2f} | "
+        f"Con {params['contrast']:.2f} | Sat {params['saturation']:.0f} | "
+        f"HSL: {hsl_tag} | LUT: {lut_tag}"
+    )
+
     return {
         "params": params,
         "top_lut_matches": top_lut_matches,
         "residual_cube_path": written_cube,
+        "recipe_summary": recipe_summary,
     }
+
+
+def bake_full_grade_to_cutflow_cube(out_cube_path, state, node12_cube_path="", lut_size=33, out_srgb=False):
+    """
+    Bake the active clip's post-CST look (Nodes 03..10 + optional Node 12 LUT) into a standalone
+    33^3 `CutFlow_xxxxxx.cube` file so users can save any manual or CopyCat grade as a LUT!
+    """
+    if not HAS_IMAGE_DEPS:
+        return None
+    lin = np.linspace(0.0, 1.0, lut_size, dtype=np.float32)
+    b_g, g_g, r_g = np.meshgrid(lin, lin, lin, indexing="ij")
+    id_grid = np.stack([r_g.ravel(), g_g.ravel(), b_g.ravel()], axis=-1)
+
+    graded = simulate_dwg_pipeline_np(
+        id_grid,
+        state,
+        include_hsl=bool(state.get("hsl_on", True)),
+        include_tone=bool(state.get("tone_on", True)),
+        out_srgb=out_srgb,
+    )
+    if node12_cube_path and os.path.isfile(node12_cube_path) and bool(state.get("lut_on", True)):
+        graded = _apply_cube_lut_3d_np(graded, node12_cube_path)
+
+    graded = np.clip(graded, 0.0, 1.0)
+    os.makedirs(os.path.dirname(os.path.abspath(out_cube_path)), exist_ok=True)
+    cube_title = os.path.splitext(format_cutflow_lut_filename(os.path.basename(out_cube_path)))[0]
+    with open(out_cube_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(f'TITLE "{cube_title}"\n')
+        f.write("# CutFlow Studio v1.3 - Saved CutFlow_xxxxxx 3D LUT\n")
+        f.write(f"LUT_3D_SIZE {lut_size}\n")
+        f.write("DOMAIN_MIN 0.0 0.0 0.0\n")
+        f.write("DOMAIN_MAX 1.0 1.0 1.0\n\n")
+        f.writelines(f"{r:.6f} {g:.6f} {b:.6f}\n" for r, g, b in graded)
+    return out_cube_path

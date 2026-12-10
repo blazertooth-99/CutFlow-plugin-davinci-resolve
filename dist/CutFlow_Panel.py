@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 r"""
 ================================================================================
-CutFlow Studio v1.2.0 - All-in-One 12-Node Grading, Photo Album & Copy Preset
+CutFlow Studio v1.3.1 - All-in-One 12-Node CST, Native Photo Album & CopyCat Preset
 Target Host : DaVinci Resolve 21 Studio (Photo Page & Color Page, Non-App Store)
-Generated   : 2026-12-09 00:47:31
+Generated   : 2026-12-10 07:37:33
 Repository  : https://github.com/blazertooth-99/CutFlow-plugin-davinci-resolve
 ================================================================================
 """
@@ -15,18 +15,20 @@ Repository  : https://github.com/blazertooth-99/CutFlow-plugin-davinci-resolve
 # ==============================================================================
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.2.0 - Constants, 12-Node Atomic Indices & DaVinci Standard Scales
+CutFlow Studio v1.3.1 - Constants, 12-Node Atomic Labels, Camera CST Profiles & DaVinci Scales
 """
 
 import os
+import re
 import platform
+import tempfile
 
 PLUGIN_NAME = "CutFlow Studio"
-PLUGIN_VERSION = "1.2.0"
+PLUGIN_VERSION = "1.3.1"
 METADATA_STATE_KEY = "CutFlow_State_v1"
 
 # ==============================================================================
-# 12-NODE ATOMIC PIPELINE INDICES (1-BASED, ALIGNED WITH SPEC.MD)
+# 12-NODE ATOMIC PIPELINE INDICES (1-BASED)
 # ==============================================================================
 NODE_CST_IN = 1
 NODE_NR = 2
@@ -44,37 +46,70 @@ NODE_LUT = 12
 TOTAL_PIPELINE_NODES = 12
 HEAVY_FX_NODES = (NODE_NR, NODE_HALATION, NODE_GLOW)
 
+# Clean, beginner-friendly labels shown directly on each Node in DaVinci Resolve's Node Graph
 NODE_LABELS = {
-    NODE_CST_IN: "01 CST_IN",
-    NODE_NR: "02 NR",
-    NODE_WB: "03 WB",
-    NODE_EXPOSURE: "04 EXPOSURE",
-    NODE_CONTRAST: "05 CONTRAST",
-    NODE_SATURATION: "06 SATURATION",
-    NODE_HALATION: "07 HALATION",
-    NODE_GLOW: "08 GLOW",
-    NODE_HSL: "09 HSL",
-    NODE_TONE: "10 TONE",
-    NODE_CST_OUT: "11 CST_OUT",
-    NODE_LUT: "12 CREATIVE_LUT",
+    NODE_CST_IN: "CST IN",
+    NODE_NR: "DENOISE (NR)",
+    NODE_WB: "WHITE BALANCE",
+    NODE_EXPOSURE: "EXPOSURE",
+    NODE_CONTRAST: "CONTRAST",
+    NODE_SATURATION: "SATURATION",
+    NODE_HALATION: "HALATION",
+    NODE_GLOW: "GLOW",
+    NODE_HSL: "HSL COLOR",
+    NODE_TONE: "TONE",
+    NODE_CST_OUT: "CST OUT",
+    NODE_LUT: "CREATIVE LUT",
+}
+
+# Helpful parameter hints per node (used in tooltips & diagnostics)
+NODE_PARAM_HINTS = {
+    NODE_CST_IN: "Konversi Kamera -> DaVinci Wide Gamut",
+    NODE_NR: "Noise Reduction (Penghalus Bintik)",
+    NODE_WB: "Temp & Tint (Suhu Warna)",
+    NODE_EXPOSURE: "Exposure & Offset (Terang/Gelap)",
+    NODE_CONTRAST: "Contrast & Pivot 0.336",
+    NODE_SATURATION: "Saturation (Kepekatan Warna)",
+    NODE_HALATION: "Film Halation (Efek Cahaya Film)",
+    NODE_GLOW: "Soft Glow (Pendaran Cahaya Halus)",
+    NODE_HSL: "8 Warna Spesifik + Pelindung Kulit",
+    NODE_TONE: "Highlight, Shadow, White, Black, Vibrance",
+    NODE_CST_OUT: "DaVinci Wide Gamut -> Rec.709 / sRGB",
+    NODE_LUT: "Slot LUT CutFlow_xxxxxx",
 }
 
 HSL_CHANNELS = (
-    ("red", "Red (Merah)"),
-    ("orange", "Orange (Kulit)"),
-    ("yellow", "Yellow (Kuning)"),
-    ("green", "Green (Hijau)"),
-    ("aqua", "Aqua (Toska)"),
-    ("blue", "Blue (Biru)"),
-    ("purple", "Purple (Ungu)"),
-    ("magenta", "Magenta"),
+    ("red", "Merah (Red)"),
+    ("orange", "Kulit (Orange)"),
+    ("yellow", "Kuning (Yellow)"),
+    ("green", "Hijau (Green)"),
+    ("aqua", "Toska (Aqua)"),
+    ("blue", "Biru (Blue)"),
+    ("purple", "Ungu (Purple)"),
+    ("magenta", "Pink (Magenta)"),
 )
 
 SYNC_TARGET_MODES = (
     ("photo_album", "Photo Album"),
-    ("video_timeline", "Video Timeline"),
-    ("both", "Album + Timeline"),
+    ("video_timeline", "Timeline"),
 )
+
+CATEGORY_FRIENDLY_NAMES = {
+    "01_Dark_Aesthetic": "Dark Aesthetic",
+    "02_Dazzcam_Inspired": "Dazzcam",
+    "03_Fuji_Film_Inspired": "Fuji Film",
+    "04_Digicam": "Digicam",
+    "05_Moody_Grain": "Moody Grain",
+    "06_Cozy_Cafe": "Cozy Cafe",
+    "07_Retro": "Retro",
+    "08_Vintage": "Vintage",
+    "09_Portrait_Preset": "Portrait",
+    "10_Landscape": "Landscape",
+    "11_Travel": "Travel",
+    "12_Cinematic_Viral": "Cinematic Viral",
+    "13_ThreadLUT": "Thread LUT",
+    "14_Custom_CutFlow": "LUT Saya (Custom)",
+}
 
 STILL_PHOTO_EXTENSIONS = (
     ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp", ".heic", ".heif",
@@ -119,7 +154,8 @@ def make_default_clip_state():
     return {
         "version": PLUGIN_VERSION,
         "template_id": "full_postprod",
-        "camera_profile": "Rec.709 / sRGB (Non-LOG)",
+        "camera_profile": "Standar / Non-LOG (Rec.709)",
+        "cst_ofx_ready": False,
         # Primary Atomic Nodes (N03 - N06)
         "temp": 0.0,
         "tint": 0.0,
@@ -158,12 +194,29 @@ def make_default_clip_state():
     }
 
 
+def format_cutflow_lut_filename(raw_name):
+    """
+    Standardize any custom or preset LUT name into the `CutFlow_xxxxxx.cube` template
+    without duplicate `CutFlow_CutFlow_` prefixes.
+    """
+    stem = os.path.splitext(os.path.basename(str(raw_name or "Preset").strip()))[0]
+    stem = re.sub(r"^(?:CutFlow[_\-\s]*)+", "", stem, flags=re.IGNORECASE).strip()
+    parts = [p for p in re.split(r"[^A-Za-z0-9]+", stem) if p]
+    if not parts:
+        parts = ["Custom"]
+    normalized = []
+    for p in parts:
+        if p.isupper() or any(ch.isdigit() for ch in p):
+            normalized.append(p if any(c.isupper() for c in p) else p.capitalize())
+        else:
+            normalized.append(p[0].upper() + p[1:])
+    body = "_".join(normalized)[:48].strip("_") or "Custom"
+    return f"CutFlow_{body}.cube"
+
+
 # ==============================================================================
 # DIRECTORY & SYSTEM PATH RESOLUTION
 # ==============================================================================
-import tempfile
-
-
 def _resolve_writable_work_dir():
     preferred = os.path.join(os.path.expanduser("~"), "CutFlow_Studio")
     fallback = os.path.join(tempfile.gettempdir(), "CutFlow_Studio")
@@ -200,103 +253,170 @@ INSTALLED_CUTFLOW_DYNAMIC_LUT_DIR = os.path.join(RESOLVE_LUT_ROOT, "CutFlow_Dyna
 INSTALLED_CUTFLOW_COPY_DIR = os.path.join(RESOLVE_LUT_ROOT, "CutFlow_CopyPresets")
 INSTALLED_CUTFLOW_DCTL_DIR = os.path.join(RESOLVE_LUT_ROOT, "CutFlow_DCTL")
 
-# Master Node Templates (.drx) with compact labels so dropdowns fit narrow plugin windows
+# Beginner-friendly Output Templates mapped to native ResolveFX CST_OUT color spaces
 MASTER_TEMPLATES = {
-    "01 Video Master (DWG -> Rec.709)": {
+    "Video Standar (Rec.709)": {
         "id": "full_postprod",
-        "file": "01_Full_12Node_PostProd.drx",
+        "file": "CutFlow_01_Video_Rec709.drx",
+        "out_cs": "REC709_COLORSPACE",
+        "out_gamma": "TWOPOINTFOUR_GAMMA",
+        "out_fwd_ootf": 1,
         "out_lut": "CST_Out_DWG_to_Rec709.cube",
-        "fx_defaults": {"nr_on": False, "halation_on": True, "glow_on": False},
-        "desc": "12-Node DWG ke Rec.709 2.4. Halation aktif, NR & Glow standby.",
+        "fx_defaults": {"nr_on": False, "halation_on": False, "glow_on": False},
+        "desc": "Output standar video YouTube, film, & sosial media (Rec.709 Gamma 2.4).",
     },
-    "02 Photo Album (DWG -> sRGB 2.2)": {
+    "Photo Album (Foto sRGB)": {
         "id": "photo_album_srgb",
-        "file": "02_Photo_Album_sRGB.drx",
+        "file": "CutFlow_02_Photo_sRGB.drx",
+        "out_cs": "SRGB_COLORSPACE",
+        "out_gamma": "SRGB_GAMMA",
+        "out_fwd_ootf": 1,
         "out_lut": "CST_Out_DWG_to_sRGB.cube",
         "fx_defaults": {"nr_on": False, "halation_on": False, "glow_on": False},
-        "desc": "Khusus Photo Album: output sRGB Gamma 2.2 untuk foto web, HP, dan cetak.",
+        "desc": "Khusus foto & Photo Album: warna sRGB akurat untuk HP, web, dan cetak.",
     },
-    "03 Social & Reels (60fps Ringan)": {
-        "id": "fast_social_60fps",
-        "file": "03_Fast_Social_60fps.drx",
-        "out_lut": "CST_Out_DWG_to_Rec709.cube",
-        "fx_defaults": {"nr_on": False, "halation_on": False, "glow_on": False},
-        "desc": "Semua efek berat (NR, Halation, Glow) nonaktif agar playback ringan.",
-    },
-    "04 Analog Film (Halation + Glow)": {
+    "Film Analog (Halation + Glow)": {
         "id": "analog_film",
-        "file": "04_Analog_Film_HalationGlow.drx",
+        "file": "CutFlow_03_Analog_Film.drx",
+        "out_cs": "REC709_COLORSPACE",
+        "out_gamma": "TWOPOINTFOUR_GAMMA",
+        "out_fwd_ootf": 1,
         "out_lut": "CST_Out_DWG_to_Rec709.cube",
         "fx_defaults": {"nr_on": False, "halation_on": True, "glow_on": True},
-        "desc": "Halation (N07) dan Soft Glow (N08) aktif untuk tekstur film analog.",
-    },
-    "05 Direct Rec.709 (Drone / Digicam)": {
-        "id": "rec709_direct",
-        "file": "05_Rec709_Direct.drx",
-        "out_lut": "CST_Out_DWG_to_Rec709.cube",
-        "fx_defaults": {"nr_on": False, "halation_on": False, "glow_on": False},
-        "desc": "Media non-LOG dikonversi ke DWG di N01 agar highlight tetap aman.",
+        "desc": "Otomatis menyalakan efek Halation (Node 07) & Soft Glow (Node 08).",
     },
 }
 
-# Camera Input Profiles mapped to pre-baked System CST_IN LUTs
+# Beginner-friendly Camera Input Profiles mapped to Resolve 21 official ColorSpaceTransformV2 FuIDs
 CAMERA_INPUT_PROFILES = {
-    "Rec.709 / sRGB (Non-LOG)": {
+    "Standar / Non-LOG (Rec.709)": {
+        "in_cs": "REC709_COLORSPACE",
+        "in_gamma": "REC709_GAMMA",
+        "in_inv_ootf": 1,
         "in_lut": "CST_In_Rec709_to_DWG.cube",
-        "drx_override": "",
     },
-    "Sony S-Log3 / S-Gamut3.Cine": {
+    "Foto Kamera / HP (sRGB)": {
+        "in_cs": "SRGB_COLORSPACE",
+        "in_gamma": "SRGB_GAMMA",
+        "in_inv_ootf": 1,
+        "in_lut": "CST_In_Rec709_to_DWG.cube",
+    },
+    "Sony (S-Log3 / S-Gamut3.Cine)": {
+        "in_cs": "SGAMUT3CINE_COLORSPACE",
+        "in_gamma": "SONY_SLOG3_GAMMA",
+        "in_inv_ootf": 0,
         "in_lut": "CST_In_SLog3_to_DWG.cube",
-        "drx_override": "Master_Sony_SLog3.drx",
     },
-    "Panasonic V-Log / V-Gamut": {
-        "in_lut": "CST_In_VLog_to_DWG.cube",
-        "drx_override": "Master_Panasonic_VLog.drx",
-    },
-    "Canon C-Log2 / Cinema Gamut": {
+    "Canon (C-Log3 / Cinema)": {
+        "in_cs": "CANONLOG3_COLORSPACE",
+        "in_gamma": "CANONLOG3_GAMMA",
+        "in_inv_ootf": 0,
         "in_lut": "CST_In_CLog2_to_DWG.cube",
-        "drx_override": "Master_Canon_CLog2.drx",
     },
-    "Fujifilm F-Log2 / F-Gamut": {
+    "Canon (C-Log2)": {
+        "in_cs": "CANONLOG2_COLORSPACE",
+        "in_gamma": "CANONLOG2_GAMMA",
+        "in_inv_ootf": 0,
+        "in_lut": "CST_In_CLog2_to_DWG.cube",
+    },
+    "Panasonic Lumix (V-Log)": {
+        "in_cs": "VLOG_COLORSPACE",
+        "in_gamma": "PANASONIC_VLOG_GAMMA",
+        "in_inv_ootf": 0,
+        "in_lut": "CST_In_VLog_to_DWG.cube",
+    },
+    "Fujifilm (F-Log2)": {
+        "in_cs": "REC2020_COLORSPACE",
+        "in_gamma": "FLOG2_OETF_GAMMA",
+        "in_inv_ootf": 0,
         "in_lut": "CST_In_FLog2_to_DWG.cube",
-        "drx_override": "Master_Fuji_FLog2.drx",
     },
-    "DJI D-Log / D-Gamut": {
+    "DJI Drone / Osmo (D-Log)": {
+        "in_cs": "DGAMUT_COLORSPACE",
+        "in_gamma": "DJI_DLOG_GAMMA",
+        "in_inv_ootf": 0,
         "in_lut": "CST_In_DLog_to_DWG.cube",
-        "drx_override": "Master_DJI_DLog.drx",
     },
-    "Blackmagic Film Gen 5": {
+    "Apple iPhone (Apple Log)": {
+        "in_cs": "APPLE_WG_COLORSPACE",
+        "in_gamma": "APPLE_LOG_GAMMA",
+        "in_inv_ootf": 0,
+        "in_lut": "CST_In_SLog3_to_DWG.cube",
+    },
+    "Blackmagic (BMD Film Gen 5)": {
+        "in_cs": "BMDVIDEOV5_COLORSPACE",
+        "in_gamma": "BMDFILMV5_GAMMA",
+        "in_inv_ootf": 0,
         "in_lut": "CST_In_BMDGen5_to_DWG.cube",
-        "drx_override": "Master_BMD_Gen5.drx",
-    },
-    "Pass-Through (OFX CST Manual)": {
-        "in_lut": "",
-        "drx_override": "",
     },
 }
 
 
 def resolve_template_info(template_label_or_id):
-    """Lookup template dict by current label, legacy v1.1 label prefix ('01'..'05'), or id."""
+    """Lookup template dict by current label, legacy ID, or keyword."""
     if template_label_or_id in MASTER_TEMPLATES:
         return MASTER_TEMPLATES[template_label_or_id]
-    prefix = str(template_label_or_id or "")[:2]
-    for lbl, info in MASTER_TEMPLATES.items():
-        if info["id"] == template_label_or_id or (prefix.isdigit() and lbl.startswith(prefix)):
+    low = str(template_label_or_id or "").lower()
+    if "photo" in low or "srgb" in low or low.startswith("02"):
+        return MASTER_TEMPLATES["Photo Album (Foto sRGB)"]
+    if "analog" in low or "film" in low or "halation" in low or low.startswith("04"):
+        return MASTER_TEMPLATES["Film Analog (Halation + Glow)"]
+    for info in MASTER_TEMPLATES.values():
+        if info["id"] == template_label_or_id:
             return info
-    return next(iter(MASTER_TEMPLATES.values()))
+    return MASTER_TEMPLATES["Video Standar (Rec.709)"]
 
 
 def resolve_camera_info(camera_label):
-    """Lookup camera input profile with fallback for legacy v1.1 label strings."""
+    """Lookup camera input profile with fallback for legacy v1.1/v1.2 label strings."""
     if camera_label in CAMERA_INPUT_PROFILES:
         return CAMERA_INPUT_PROFILES[camera_label]
     low = str(camera_label or "").lower()
-    for lbl, info in CAMERA_INPUT_PROFILES.items():
-        key_token = lbl.split("/")[0].split("(")[0].strip().lower()
-        if key_token and key_token in low:
-            return info
-    return next(iter(CAMERA_INPUT_PROFILES.values()))
+    keyword_map = (
+        ("s-log3", "Sony (S-Log3 / S-Gamut3.Cine)"),
+        ("sony", "Sony (S-Log3 / S-Gamut3.Cine)"),
+        ("c-log3", "Canon (C-Log3 / Cinema)"),
+        ("c-log2", "Canon (C-Log2)"),
+        ("canon", "Canon (C-Log3 / Cinema)"),
+        ("v-log", "Panasonic Lumix (V-Log)"),
+        ("panasonic", "Panasonic Lumix (V-Log)"),
+        ("lumix", "Panasonic Lumix (V-Log)"),
+        ("f-log", "Fujifilm (F-Log2)"),
+        ("fuji", "Fujifilm (F-Log2)"),
+        ("d-log", "DJI Drone / Osmo (D-Log)"),
+        ("dji", "DJI Drone / Osmo (D-Log)"),
+        ("apple", "Apple iPhone (Apple Log)"),
+        ("iphone", "Apple iPhone (Apple Log)"),
+        ("blackmagic", "Blackmagic (BMD Film Gen 5)"),
+        ("bmd", "Blackmagic (BMD Film Gen 5)"),
+        ("foto", "Foto Kamera / HP (sRGB)"),
+    )
+    for token, target_key in keyword_map:
+        if token in low:
+            return CAMERA_INPUT_PROFILES[target_key]
+    return CAMERA_INPUT_PROFILES["Standar / Non-LOG (Rec.709)"]
+
+
+def resolve_camera_label(camera_label):
+    """Return canonical current dropdown label for any current or legacy camera profile string."""
+    if camera_label in CAMERA_INPUT_PROFILES:
+        return camera_label
+    info = resolve_camera_info(camera_label)
+    for lbl, val in CAMERA_INPUT_PROFILES.items():
+        if val is info:
+            return lbl
+    return "Standar / Non-LOG (Rec.709)"
+
+
+def resolve_template_label(template_label_or_id):
+    """Return canonical current dropdown label for any current or legacy template string/id."""
+    if template_label_or_id in MASTER_TEMPLATES:
+        return template_label_or_id
+    info = resolve_template_info(template_label_or_id)
+    for lbl, val in MASTER_TEMPLATES.items():
+        if val is info:
+            return lbl
+    return "Video Standar (Rec.709)"
 
 
 def ensure_runtime_dirs():
@@ -321,7 +441,7 @@ def ensure_runtime_dirs():
 # ==============================================================================
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.2.0 - Multi-Grid .cube LUT Catalog & Oklab Perceptual Fingerprint Matcher
+CutFlow Studio v1.3.0 - Multi-Grid CutFlow_xxxxxx .cube LUT Catalog & Oklab Matcher
 Supports 16^3, 32^3, 33^3, and 64^3 .cube files as well as negative/unclipped domains.
 """
 
@@ -366,15 +486,34 @@ def _rgb_patches_to_oklab(rgb_arr):
 
 
 class LutCatalog:
-    """Indexes all 13 categories / 101+ built-in .cube LUTs and supports Oklab visual matching."""
+    """Indexes all 13 categories / 101+ CutFlow_xxxxxx .cube LUTs and supports Oklab visual matching."""
 
     def __init__(self, extra_roots=None):
         self.categories = {}
+        self.category_labels = {}
         self.all_entries = []
         self.root_dir = self._detect_lut_root(extra_roots)
-        self._fingerprint_cache_path = os.path.join(STATE_CACHE_DIR, "lut_fingerprints_v2.json")
+        self._fingerprint_cache_path = os.path.join(STATE_CACHE_DIR, "lut_fingerprints_v3.json")
         self._fingerprints = None
         self.refresh()
+
+    @staticmethod
+    def _has_cutflow_named_luts(path):
+        if not path or not os.path.isdir(path):
+            return False
+        try:
+            for cat_name in os.listdir(path):
+                cat_dir = os.path.join(path, cat_name)
+                if not os.path.isdir(cat_dir):
+                    continue
+                for fname in os.listdir(cat_dir):
+                    if fname.lower().endswith(".cube") and fname.startswith("CutFlow_"):
+                        with open(os.path.join(cat_dir, fname), "r", encoding="utf-8", errors="ignore") as f:
+                            f.read(64)
+                        return True
+        except Exception:
+            return False
+        return False
 
     @staticmethod
     def _is_readable_lut_root(path):
@@ -403,6 +542,10 @@ class LutCatalog:
         repo_dir = _repo_fallback_lut_dir()
         if repo_dir:
             candidates.append(repo_dir)
+        # Prefer root that already contains the updated CutFlow_xxxxxx.cube template names
+        for path in candidates:
+            if self._has_cutflow_named_luts(path):
+                return path
         for path in candidates:
             if self._is_readable_lut_root(path):
                 return path
@@ -410,6 +553,7 @@ class LutCatalog:
 
     def refresh(self):
         self.categories = {}
+        self.category_labels = {}
         self.all_entries = []
         if not self.root_dir or not os.path.isdir(self.root_dir):
             return
@@ -419,17 +563,28 @@ class LutCatalog:
             if not os.path.isdir(cat_dir):
                 continue
 
+            friendly_cat = CATEGORY_FRIENDLY_NAMES.get(
+                cat_name,
+                cat_name.split("_", 1)[-1].replace("_", " ").strip() or cat_name,
+            )
+
             items = []
             for fname in sorted(os.listdir(cat_dir)):
                 if not fname.lower().endswith(".cube"):
                     continue
                 abs_path = os.path.join(cat_dir, fname)
                 rel_to_resolve = self._compute_resolve_relative_path(abs_path, cat_name, fname)
-                display = os.path.splitext(fname)[0].replace("_709", "").replace("Rec709", "").replace("_", " ").strip()
+                stem = os.path.splitext(fname)[0]
+                if not stem.startswith("CutFlow_"):
+                    stem = os.path.splitext(format_cutflow_lut_filename(fname))[0]
+                short_title = stem[len("CutFlow_"):].replace("_", " ").strip() or stem
                 entry = {
                     "category": cat_name,
+                    "category_label": friendly_cat,
                     "filename": fname,
-                    "display_name": display,
+                    "cutflow_name": stem,
+                    "display_name": stem,
+                    "short_name": short_title,
                     "abs_path": abs_path,
                     "resolve_rel_path": rel_to_resolve,
                 }
@@ -438,6 +593,46 @@ class LutCatalog:
 
             if items:
                 self.categories[cat_name] = items
+                self.category_labels[cat_name] = friendly_cat
+
+        # Also index user-saved CutFlow_xxxxxx.cube presets so they appear immediately in Tab 4
+        custom_items = []
+        seen_custom = set()
+        for custom_dir in (INSTALLED_CUTFLOW_COPY_DIR, USER_CUSTOM_LUTS_DIR):
+            if not custom_dir or not os.path.isdir(custom_dir):
+                continue
+            for fname in sorted(os.listdir(custom_dir)):
+                if not fname.lower().endswith(".cube") or fname.lower() in seen_custom:
+                    continue
+                seen_custom.add(fname.lower())
+                abs_path = os.path.join(custom_dir, fname)
+                norm_root = os.path.normcase(os.path.abspath(RESOLVE_LUT_ROOT))
+                norm_abs = os.path.normcase(os.path.abspath(abs_path))
+                if norm_abs.startswith(norm_root + os.sep):
+                    rel_to_resolve = os.path.relpath(abs_path, RESOLVE_LUT_ROOT).replace("\\", "/")
+                else:
+                    rel_to_resolve = abs_path
+                stem = os.path.splitext(fname)[0]
+                if not stem.startswith("CutFlow_"):
+                    stem = os.path.splitext(format_cutflow_lut_filename(fname))[0]
+                short_title = stem[len("CutFlow_"):].replace("_", " ").strip() or stem
+                entry = {
+                    "category": "14_Custom_CutFlow",
+                    "category_label": CATEGORY_FRIENDLY_NAMES.get("14_Custom_CutFlow", "LUT Saya (Custom)"),
+                    "filename": fname,
+                    "cutflow_name": stem,
+                    "display_name": stem,
+                    "short_name": short_title,
+                    "abs_path": abs_path,
+                    "resolve_rel_path": rel_to_resolve,
+                }
+                custom_items.append(entry)
+                self.all_entries.append(entry)
+        if custom_items:
+            self.categories["14_Custom_CutFlow"] = custom_items
+            self.category_labels["14_Custom_CutFlow"] = CATEGORY_FRIENDLY_NAMES.get(
+                "14_Custom_CutFlow", "LUT Saya (Custom)"
+            )
 
     @staticmethod
     def _compute_resolve_relative_path(abs_path, cat_name, fname):
@@ -451,6 +646,9 @@ class LutCatalog:
     def get_category_names(self):
         return list(self.categories.keys())
 
+    def get_category_label(self, category):
+        return self.category_labels.get(category, category)
+
     def get_luts_in_category(self, category):
         return self.categories.get(category, [])
 
@@ -458,17 +656,18 @@ class LutCatalog:
         return len(self.all_entries)
 
     def find_by_resolve_lut_value(self, lut_val):
-        """Match a string returned by Graph.GetLUT(12) back to a catalog item."""
+        """Match a string returned by Graph.GetLUT(12) back to a catalog item (supports legacy & CutFlow_ names)."""
         if not lut_val:
             return None
         norm_target = lut_val.replace("\\", "/").lower().strip()
         target_base = os.path.basename(norm_target)
+        target_canonical = format_cutflow_lut_filename(target_base).lower()
         for item in self.all_entries:
             if item["resolve_rel_path"].replace("\\", "/").lower() == norm_target:
                 return item
             if item["abs_path"].replace("\\", "/").lower() == norm_target:
                 return item
-            if item["filename"].lower() == target_base:
+            if item["filename"].lower() in (target_base, target_canonical):
                 return item
         return None
 
@@ -477,11 +676,6 @@ class LutCatalog:
     # --------------------------------------------------------------------------
     @staticmethod
     def parse_cube_sampled_patches(cube_path):
-        """
-        Sample 64 canonical RGB coordinates (4x4x4 at 0.0, 0.33, 0.67, 1.0) from any .cube file
-        so midtones, skin-tones, shadows, and highlights are represented accurately (not just corners + 0.5).
-        Returns flat list of 192 floats or None on invalid file.
-        """
         size = None
         rows = []
         try:
@@ -553,11 +747,7 @@ class LutCatalog:
         return result
 
     def match_top_k_luts(self, target_64_rgb, top_k=3):
-        """
-        Given a (64, 3) numpy array representing desired sRGB output at the 4x4x4 test grid,
-        rank all 101 built-in LUTs by weighted Oklab perceptual distance (chroma weighted 1.8x
-        over luma so color character matches accurately) and return top_k catalog entries.
-        """
+        """Rank all 101 built-in CutFlow_xxxxxx LUTs by weighted Oklab perceptual distance."""
         if not HAS_NUMPY or not self.all_entries:
             return []
         fps = self.ensure_fingerprints()
@@ -566,7 +756,6 @@ class LutCatalog:
             return []
 
         target_lab = _rgb_patches_to_oklab(target_rgb)
-        # Weight interior midtone/skin patches higher than extreme [0,0,0] / [1,1,1] corners
         p4 = np.array([0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0], dtype=np.float32)
         bg, gg, rg = np.meshgrid(p4, p4, p4, indexing="ij")
         grid_pts = np.stack([rg.ravel(), gg.ravel(), bg.ravel()], axis=-1)
@@ -1024,24 +1213,457 @@ def bake_node09_hsl_lut(out_cube_path, state, size=17):
 
 
 # ==============================================================================
+# MODULE: src/color_engine/drx_builder.py
+# ==============================================================================
+# -*- coding: utf-8 -*-
+"""
+CutFlow Studio v1.3.0 - Native Pure-Python 12-Node .drx Builder
+Generates genuine DaVinci Resolve 21 .drx grade files with:
+1. Visible Node Labels (`F6` on every node: CST IN, DENOISE (NR), WHITE BALANCE, EXPOSURE,
+   CONTRAST, SATURATION, HALATION, GLOW, HSL COLOR, TONE, CST OUT, CREATIVE LUT)
+2. Real ResolveFX `Color Space Transform` (`com.blackmagicdesign.resolvefx.colorspacetransformv2`)
+   on Node 01 (Camera -> DaVinci Wide Gamut / Intermediate) and Node 11 (DWG/DI -> Rec.709 / sRGB),
+   keyed with `OfxImageEffectContextFilter_<clipVersionDbId>_<nodeId>` so parameters bind natively
+   in DaVinci Resolve 21.0+!
+3. Real Studio Motion Effects Spatial NR on Node 02, ResolveFX Halation on Node 07, and ResolveFX
+   Glow on Node 08, arranged in a clean 2x6 grid layout — ZERO manual Alt+S setup required!
+"""
+
+import os
+import time
+import uuid
+import struct
+from datetime import datetime
+
+try:
+    from compression import zstd as _stdlib_zstd
+    _HAS_STDLIB_ZSTD = True
+except ImportError:
+    _stdlib_zstd = None
+    _HAS_STDLIB_ZSTD = False
+# [Bundled internal import omitted]
+
+CST_OFX_PLUGIN_ID = "com.blackmagicdesign.resolvefx.colorspacetransformv2"
+HALATION_OFX_PLUGIN_ID = "com.blackmagicdesign.resolvefx.halationplugin"
+GLOW_OFX_PLUGIN_ID = "com.blackmagicdesign.resolvefx.glow"
+OFX_FILTER_CONTEXT = "OfxImageEffectContextFilter"
+
+
+# ==============================================================================
+# 1. MINIMAL PROTOBUF + RFC 8878 ZSTANDARD ENCODERS (100% PURE PYTHON STDLIB)
+# ==============================================================================
+def _enc_varint(val):
+    v = int(val) & 0xFFFFFFFFFFFFFFFF
+    out = bytearray()
+    while v > 0x7F:
+        out.append((v & 0x7F) | 0x80)
+        v >>= 7
+    out.append(v & 0x7F)
+    return bytes(out)
+
+
+def _pb_varint(field_num, val):
+    return _enc_varint((field_num << 3) | 0) + _enc_varint(val)
+
+
+def _pb_f32(field_num, val):
+    return _enc_varint((field_num << 3) | 5) + struct.pack("<f", float(val))
+
+
+def _pb_f64(field_num, val):
+    return _enc_varint((field_num << 3) | 1) + struct.pack("<d", float(val))
+
+
+def _pb_bytes(field_num, data):
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    return _enc_varint((field_num << 3) | 2) + _enc_varint(len(data)) + data
+
+
+def _zstd_compress_drx_body(raw_pb):
+    """
+    Encode protobuf into Resolve's `[0x81] + [Zstandard frame]` hex string.
+    Uses Python 3.14+ stdlib C zstd when available, or emits a 100% valid RFC 8878
+    Single-Segment Raw_Block Zstd frame (verified against official libzstd) on older Pythons.
+    """
+    if _HAS_STDLIB_ZSTD:
+        zframe = _stdlib_zstd.compress(raw_pb)
+    else:
+        n = len(raw_pb)
+        # RFC 8878: Magic (4B) + FHD 0xA0 (FCS_Field_Size=4B, Single_Segment=1) + FCS (4B LE)
+        # + Block_Header (3B LE: Last_Block=1, Block_Type=0 Raw_Block, Block_Size=n)
+        fhd = b"\xa0" + int(n).to_bytes(4, "little")
+        bhdr = ((int(n) << 3) | 1).to_bytes(3, "little")
+        zframe = b"\x28\xb5\x2f\xfd" + fhd + bhdr + raw_pb
+    return (b"\x81" + zframe).hex()
+
+
+# ==============================================================================
+# 2. RESOLVE 21 NODE, CORRECTOR & OPENFX CONTAINER BUILDERS
+# ==============================================================================
+def _build_param_f32_entry(param_id, val):
+    entry = _pb_varint(1, param_id) + _pb_bytes(2, _pb_f32(1, val))
+    return _pb_bytes(3, entry)
+
+
+def _build_corrector_block(corrector_type, param_entries):
+    if not param_entries:
+        return b""
+    f2_body = _pb_varint(1, 1) + b"".join(param_entries)
+    block = _pb_varint(1, corrector_type) + _pb_varint(3, 1) + _pb_bytes(6, _pb_bytes(2, f2_body))
+    return _pb_bytes(1, block)
+
+
+def _build_ofx_f10_tool_list(plugin_id, params_dict, clip_version_uuid, node_id, enabled=True, ofx_version="1.4"):
+    """
+    Build F7.F10 tool list containing a real ResolveFX OpenFX plugin with Resolve 21's
+    required keyed instance string (`OfxImageEffectContextFilter_<clipVersionDbId>_<nodeId>`).
+    """
+    id_plugin = 0xC0000049
+    id_instance = 0xC000005E
+    id_enable = 0xC0000063
+    id_container = 0xC0000087
+    id_end = 0xC00000D2
+
+    instance_key = f"{OFX_FILTER_CONTEXT}_{clip_version_uuid}_{node_id}"
+    full_params = {"resolvefxVersion": ("str", ofx_version)}
+    full_params.update(params_dict)
+
+    f5_entries = []
+    for pname in sorted(full_params.keys()):
+        kind, pval = full_params[pname]
+        if kind == "str":
+            vbuf = _pb_bytes(5, str(pval))
+        elif kind == "int":
+            vbuf = _pb_varint(3, int(pval))
+        else:
+            vbuf = _pb_f64(2, float(pval))
+        f5_entries.append(_pb_bytes(5, _pb_bytes(1, pname) + _pb_bytes(2, vbuf)))
+
+    ofx_container = _pb_bytes(
+        21,
+        _pb_varint(1, 0x4F4659)  # "OFY"
+        + _pb_bytes(2, plugin_id)
+        + _pb_bytes(3, OFX_FILTER_CONTEXT)
+        + _pb_varint(4, 1)
+        + b"".join(f5_entries),
+    )
+
+    node_state_flag = 2 if enabled else 0
+    entries = [
+        _pb_bytes(1, _pb_varint(1, 0xC0000001) + _pb_bytes(2, _pb_varint(2, node_state_flag))),
+        _pb_bytes(1, _pb_varint(1, id_plugin) + _pb_bytes(2, _pb_bytes(5, plugin_id))),
+        _pb_bytes(1, _pb_varint(1, id_instance) + _pb_bytes(2, _pb_bytes(5, instance_key))),
+        _pb_bytes(1, _pb_varint(1, id_enable) + _pb_bytes(2, _pb_varint(4, 0))),
+        _pb_bytes(1, _pb_varint(1, id_container) + _pb_bytes(2, ofx_container)),
+        _pb_bytes(1, _pb_varint(1, id_end) + _pb_bytes(2, _pb_varint(4, 0))),
+    ]
+    return _pb_bytes(10, b"".join(entries))
+
+
+def _build_standard_f10_tool_list(enabled=True):
+    node_state_flag = 2 if enabled else 0
+    inner = _pb_varint(1, 0xC0000001) + _pb_bytes(2, _pb_varint(2, node_state_flag))
+    return _pb_bytes(10, _pb_bytes(1, inner))
+
+
+def _build_node_f7(node_id, node_index, x_pos, y_pos, label, enabled=True, corrector_blocks=None, f10_bytes=None, ts=0):
+    parts = [
+        _pb_varint(1, node_id),
+        _pb_varint(2, node_index),
+        _pb_varint(4, x_pos),
+        _pb_varint(5, y_pos),
+    ]
+    if label:
+        parts.append(_pb_bytes(6, label))
+    parts.append(_pb_varint(7, 1))
+    parts.append(_pb_varint(8, 44))
+
+    f9_items = list(corrector_blocks or [])
+    # Standard compact sub-corrector presence marker list [3, 4, 5, 6, 18] observed in Resolve 21.0.4
+    f9_items.append(_pb_bytes(2, bytes([3, 4, 5, 6, 18])))
+    parts.append(_pb_bytes(9, b"".join(f9_items)))
+
+    parts.append(f10_bytes if f10_bytes is not None else _build_standard_f10_tool_list(enabled=enabled))
+    parts.append(_pb_varint(12, ts))
+    return _pb_bytes(7, b"".join(parts))
+
+
+def _build_resolution_f3(width=1920, height=1080):
+    return _pb_bytes(
+        3,
+        _pb_varint(1, width)
+        + _pb_varint(2, height)
+        + _pb_f32(3, 1.0)
+        + _pb_varint(4, width)
+        + _pb_varint(5, height)
+        + _pb_f32(6, 1.0)
+        + _pb_varint(7, width)
+        + _pb_varint(8, height)
+        + _pb_varint(9, 0xFFFFFFFF),
+    )
+
+
+def _build_ptrack_ver_body_hex(width=1920, height=1080, ts=0):
+    f1 = _pb_bytes(
+        1,
+        _pb_varint(1, 0xFFFFFFFF)
+        + _pb_varint(2, 1)
+        + _build_resolution_f3(width, height)
+        + _pb_varint(4, 310722)
+        + _pb_bytes(9, _pb_varint(1, 2) + _pb_varint(2, 64))
+        + _pb_bytes(10, _pb_varint(1, 3) + _pb_varint(2, 64))
+        + _pb_varint(11, 1)
+        + _pb_varint(12, ts),
+    )
+    f3 = _pb_bytes(
+        3,
+        _pb_varint(4, 190)
+        + _pb_varint(5, 180)
+        + _pb_varint(7, 1)
+        + _pb_varint(8, 85)
+        + _pb_bytes(9, b"")
+        + _build_standard_f10_tool_list(enabled=True)
+        + _pb_varint(12, ts + 100),
+    )
+    return _zstd_compress_drx_body(f1 + f3)
+
+
+# ==============================================================================
+# 3. PUBLIC 12-NODE CUTFLOW DRX GENERATOR
+# ==============================================================================
+def build_cutflow_12node_drx(out_drx_path, template_label=None, camera_label=None, state=None):
+    """
+    Build a complete 12-Node CutFlow .drx file with:
+    - Exact Node Labels on all 12 nodes
+    - Clean 2-row x 6-column Node Graph layout
+    - Native ResolveFX Color Space Transform on Node 01 (CST IN) and Node 11 (CST OUT)
+    - Native Motion Effects Spatial NR on Node 02, ResolveFX Halation on Node 07, ResolveFX Glow on Node 08
+    """
+    tmpl_cfg = resolve_template_info(template_label)
+    cam_cfg = resolve_camera_info(camera_label)
+    fx_defaults = tmpl_cfg.get("fx_defaults", {})
+
+    nr_enabled = bool(state.get("nr_on", fx_defaults.get("nr_on", False))) if state else bool(fx_defaults.get("nr_on", False))
+    hal_enabled = bool(state.get("halation_on", fx_defaults.get("halation_on", False))) if state else bool(fx_defaults.get("halation_on", False))
+    glow_enabled = bool(state.get("glow_on", fx_defaults.get("glow_on", False))) if state else bool(fx_defaults.get("glow_on", False))
+
+    ts = int(time.time())
+    still_uuid = str(uuid.uuid4())
+    clip_ver_uuid = str(uuid.uuid4())
+    track_ver_uuid = str(uuid.uuid4())
+
+    # Match Resolve 21.0.4 native 12-node ID scheme (14..25)
+    first_node_id = 14
+    last_node_id = first_node_id + TOTAL_PIPELINE_NODES - 1  # 25
+
+    container_parts = [
+        _pb_varint(1, last_node_id),
+        _pb_varint(2, 1),
+        _build_resolution_f3(1920, 1080),
+    ]
+
+    # Neat 2-row x 6-column grid in Resolve's Node Graph editor
+    col_x = (190, 480, 770, 1060, 1350, 1640)
+    row_y = (165, 395)
+
+    for idx in range(1, TOTAL_PIPELINE_NODES + 1):
+        node_id = first_node_id + idx - 1
+        col_i = (idx - 1) % 6
+        row_i = 0 if idx <= 6 else 1
+        x_pos = col_x[col_i]
+        y_pos = row_y[row_i]
+        label = NODE_LABELS.get(idx, f"NODE {idx:02d}")
+
+        enabled = True
+        c_blocks = []
+        f10_custom = None
+
+        if idx == NODE_CST_IN:
+            cst_in_params = {
+                "doFwdOOTF": ("int", 0),
+                "doInvOOTF": ("int", int(cam_cfg.get("in_inv_ootf", 0))),
+                "inputColorSpace": ("str", cam_cfg.get("in_cs", "REC709_COLORSPACE")),
+                "inputGamma": ("str", cam_cfg.get("in_gamma", "REC709_GAMMA")),
+                "outputColorSpace": ("str", "DWG_COLORSPACE"),
+                "outputGamma": ("str", "DAV_INTER_OETF_GAMMA"),
+            }
+            f10_custom = _build_ofx_f10_tool_list(
+                CST_OFX_PLUGIN_ID,
+                cst_in_params,
+                clip_ver_uuid,
+                node_id,
+                enabled=True,
+                ofx_version="1.4",
+            )
+        elif idx == NODE_NR:
+            enabled = nr_enabled
+            # Pre-configure gentle Studio Spatial Luma (8.0) & Chroma (14.0) NR in Motion Effects (ct15)
+            nr_entries = [
+                _build_param_f32_entry(205520898, 8.0),   # SPATIAL_LUMA
+                _build_param_f32_entry(205520899, 14.0),  # SPATIAL_CHROMA
+            ]
+            c_blocks.append(_build_corrector_block(15, nr_entries))
+        elif idx == NODE_HALATION:
+            enabled = hal_enabled
+            f10_custom = _build_ofx_f10_tool_list(
+                HALATION_OFX_PLUGIN_ID,
+                {},
+                clip_ver_uuid,
+                node_id,
+                enabled=enabled,
+                ofx_version="3.2",
+            )
+        elif idx == NODE_GLOW:
+            enabled = glow_enabled
+            f10_custom = _build_ofx_f10_tool_list(
+                GLOW_OFX_PLUGIN_ID,
+                {},
+                clip_ver_uuid,
+                node_id,
+                enabled=enabled,
+                ofx_version="3.2",
+            )
+        elif idx == NODE_CST_OUT:
+            cst_out_params = {
+                "doFwdOOTF": ("int", int(tmpl_cfg.get("out_fwd_ootf", 1))),
+                "doInvOOTF": ("int", 0),
+                "inputColorSpace": ("str", "DWG_COLORSPACE"),
+                "inputGamma": ("str", "DAV_INTER_OETF_GAMMA"),
+                "outputColorSpace": ("str", tmpl_cfg.get("out_cs", "REC709_COLORSPACE")),
+                "outputGamma": ("str", tmpl_cfg.get("out_gamma", "TWOPOINTFOUR_GAMMA")),
+            }
+            f10_custom = _build_ofx_f10_tool_list(
+                CST_OFX_PLUGIN_ID,
+                cst_out_params,
+                clip_ver_uuid,
+                node_id,
+                enabled=True,
+                ofx_version="1.4",
+            )
+
+        container_parts.append(
+            _build_node_f7(
+                node_id=node_id,
+                node_index=idx,
+                x_pos=x_pos,
+                y_pos=y_pos,
+                label=label,
+                enabled=enabled,
+                corrector_blocks=c_blocks,
+                f10_bytes=f10_custom,
+                ts=ts,
+            )
+        )
+
+    # Serial connections 14->15 .. 24->25 (conn_idx 12..22, matching native Resolve 21.0.4 export)
+    for i in range(TOTAL_PIPELINE_NODES - 1):
+        src_id = first_node_id + i
+        dst_id = first_node_id + i + 1
+        conn_msg = (
+            _pb_varint(1, src_id)
+            + _pb_varint(3, dst_id)
+            + _pb_varint(5, 64)
+            + _pb_varint(6, 64)
+            + _pb_varint(7, 12 + i)
+        )
+        container_parts.append(_pb_bytes(8, conn_msg))
+
+    # Input & Output graph pins matching native Resolve 21.0.4 12-node capture
+    in_inner = _pb_varint(1, 16) + _pb_varint(2, 64) + _pb_varint(3, 5) + _pb_varint(4, first_node_id)
+    container_parts.append(_pb_bytes(9, _pb_varint(1, 5) + _pb_varint(2, 80) + _pb_bytes(3, in_inner)))
+
+    out_inner = _pb_varint(1, 17) + _pb_varint(2, 64) + _pb_varint(3, 6) + _pb_varint(4, last_node_id)
+    container_parts.append(_pb_bytes(10, _pb_varint(1, 6) + _pb_varint(2, 64) + _pb_bytes(3, out_inner)))
+
+    container_parts.append(_pb_varint(11, 1))
+    container_parts.append(_pb_varint(12, ts))
+
+    root_f1 = _pb_bytes(1, b"".join(container_parts))
+    root_f3 = _pb_bytes(
+        3,
+        _pb_varint(4, 190)
+        + _pb_varint(5, 180)
+        + _pb_varint(7, 1)
+        + _pb_varint(8, 84)
+        + _pb_bytes(9, b"")
+        + _build_standard_f10_tool_list(enabled=True)
+        + _pb_varint(12, ts),
+    )
+
+    clip_body_hex = _zstd_compress_drx_body(root_f1 + root_f3)
+    track_body_hex = _build_ptrack_ver_body_hex(1920, 1080, ts)
+    now_iso = datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
+    grade_label = f"CutFlow {tmpl_cfg['id']}"
+
+    xml_text = f'''<?xml version="1.0" encoding="UTF-8"?>
+<!--DbAppVer="21.0.4.0005" DbPrjVer="17"-->
+<Gallery::GyStill DbId="{still_uuid}">
+ <FieldsBlob/>
+ <SrcHint>CutFlow Studio</SrcHint>
+ <SrcType>1</SrcType>
+ <GalleryPath/>
+ <Label>{grade_label}</Label>
+ <RecTC>01:00:00:00</RecTC>
+ <SrcTC>00:00:00:00</SrcTC>
+ <DpxDescriptor>50</DpxDescriptor>
+ <Width>1920</Width>
+ <Height>1080</Height>
+ <BitDepth>10</BitDepth>
+ <PAR>1</PAR>
+ <Endianship>1</Endianship>
+ <CreateTime>{now_iso}</CreateTime>
+ <pClipFullVer>
+  <ListMgt::LmVersion DbId="{clip_ver_uuid}">
+   <FieldsBlob/>
+   <Name/>
+   <HasCorrection>true</HasCorrection>
+   <VerType>0</VerType>
+   <ImplVersion>1</ImplVersion>
+   <IncludedInRecording>true</IncludedInRecording>
+   <FlatPassEnabled>false</FlatPassEnabled>
+   <RGBAOutputEnabled>false</RGBAOutputEnabled>
+   <Body>{clip_body_hex}</Body>
+   <UseVersionClipProcParams>true</UseVersionClipProcParams>
+  </ListMgt::LmVersion>
+ </pClipFullVer>
+ <pTrackVer>
+  <ListMgt::LmVersion DbId="{track_ver_uuid}">
+   <FieldsBlob/>
+   <Name/>
+   <HasCorrection>false</HasCorrection>
+   <VerType>1</VerType>
+   <ImplVersion>1</ImplVersion>
+   <IncludedInRecording>true</IncludedInRecording>
+   <FlatPassEnabled>false</FlatPassEnabled>
+   <RGBAOutputEnabled>false</RGBAOutputEnabled>
+   <Body>{track_body_hex}</Body>
+   <UseVersionClipProcParams>true</UseVersionClipProcParams>
+  </ListMgt::LmVersion>
+ </pTrackVer>
+ <PrimaryCCMode>0</PrimaryCCMode>
+</Gallery::GyStill>
+'''
+    os.makedirs(os.path.dirname(os.path.abspath(out_drx_path)), exist_ok=True)
+    with open(out_drx_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(xml_text)
+    return out_drx_path
+
+
+
+# ==============================================================================
 # MODULE: src/color_engine/copy_param_solver.py
 # ==============================================================================
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.2.0 - DWG Pipeline-Aware Copy Preset Solver & Filmic Residual LUT Baker
+CutFlow Studio v1.3.0 - DWG Pipeline-Aware CopyCat Preset Solver & Filmic Residual LUT Baker
 
-Fixes all v1.0/v1.1 Copy Preset quality issues:
-1. Illuminant-weighted (achromatic-priority) White Balance estimation so large colored subjects
-   (foliage, clothing, close-up skin) never hijack global Temp/Tint.
-2. Composition-invariant Exposure, Contrast, and Matte Offset estimation so dark-background
-   references never crush bright scenes.
-3. Full 8-Channel Perceptual HSL (Node 09) + Vibrance & 4-Zone Tone (Node 10) decomposition.
-4. Exact vectorized DaVinci Wide Gamut / DaVinci Intermediate forward simulation of Nodes 01..11
-   so Node 10 Tone and Node 12 LUT NEVER double-apply the same curve.
-5. Monotonic PCHIP 5-anchor filmic curve + bounded 3-zone split-toning + 3D lattice smoothing
-   for Node 12 (.cube), eliminating MKL covariance hue flips, clipping, and banding.
-6. LUT-aware compensation when pairing with a built-in LUT CutFlow preset (Mode 1), preventing
-   overcooked double-contrast / double-saturation.
+Upgrades in v1.3.0:
+1. Exact sRGB-in / sRGB-out symmetry for Photo Album Copy Preset (`out_srgb=True`), eliminating
+   2.4 vs sRGB toe gamma drift on still photos.
+2. Standardized `CutFlow_xxxxxx.cube` naming and `TITLE` header on generated residual LUTs.
+3. Pocket Grade / CopyCat-style `recipe_summary` readout so beginners immediately see which
+   sliders (WB, Exposure, Contrast, Tone, HSL, LUT) were populated and can tweak them live.
 """
 
 import os
@@ -1053,6 +1675,7 @@ try:
     HAS_IMAGE_DEPS = True
 except ImportError:
     HAS_IMAGE_DEPS = False
+# [Bundled internal import omitted]
 
 
 # ==============================================================================
@@ -1294,8 +1917,8 @@ def simulate_dwg_pipeline_np(src_rgb, params, include_hsl=True, include_tone=Tru
     mat_in = np.asarray(_MAT_REC709_TO_DWG_NP, dtype=np.float32)
     mat_out = np.asarray(_MAT_DWG_TO_REC709_NP, dtype=np.float32)
 
-    # Node 01: CST_IN (Rec.709 -> Linear -> DWG -> DaVinci Intermediate)
-    lin_in = _rec709_to_linear(src_rgb)
+    # Node 01: CST_IN (Rec.709 or sRGB -> Linear -> DWG -> DaVinci Intermediate)
+    lin_in = _srgb_to_linear(src_rgb) if out_srgb else _rec709_to_linear(src_rgb)
     dwg_lin = np.maximum(0.0, lin_in @ mat_in.T)
     di = _lin_to_di(dwg_lin)
 
@@ -1955,10 +2578,9 @@ def decompose_reference_to_12nodes(
     )
     params.update(fx_flags)
 
-    # 2. Rank Top-3 Built-in LUT CutFlow presets against the FULL desired look (not just residual!)
+    # 2. Rank Top-3 Built-in CutFlow_xxxxxx LUT presets against the FULL desired look
     #    on the 4x4x4 (64-patch) canonical Oklab test grid!
     top_lut_matches = []
-    full_look_fn = _build_filmic_residual_fn(src_2d, ref_2d, strength=min(1.0, strength * 1.05), protect_skin=protect_skin)
     if lut_catalog is not None:
         p4 = np.array([0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0], dtype=np.float32)
         bg, gg, rg = np.meshgrid(p4, p4, p4, indexing="ij")
@@ -2005,9 +2627,10 @@ def decompose_reference_to_12nodes(
         out_grid = out_3d.reshape(-1, 3)
 
         os.makedirs(os.path.dirname(out_residual_cube_path), exist_ok=True)
-        with open(out_residual_cube_path, "w", encoding="utf-8") as f:
-            f.write('TITLE "CutFlow v1.2 Filmic Residual (Post-CST Rec709)"\n')
-            f.write("# Input/Output: Rec.709 / sRGB gamma-encoded. Pasang di Node 12 SESUDAH CST Out\n")
+        cube_title = os.path.splitext(format_cutflow_lut_filename(os.path.basename(out_residual_cube_path)))[0]
+        with open(out_residual_cube_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(f'TITLE "{cube_title}"\n')
+            f.write("# CutFlow Studio v1.3 - Post-CST Rec.709 / sRGB Creative Residual (Node 12)\n")
             f.write(f"LUT_3D_SIZE {lut_size}\n")
             f.write("DOMAIN_MIN 0.0 0.0 0.0\n")
             f.write("DOMAIN_MAX 1.0 1.0 1.0\n\n")
@@ -2015,11 +2638,1165 @@ def decompose_reference_to_12nodes(
             f.writelines(lines)
         written_cube = out_residual_cube_path
 
+    # Build beginner-friendly CopyCat recipe summary
+    active_hsl_names = []
+    ch_label_map = {k: lbl.split("(")[0].strip() for k, lbl in HSL_CHANNELS}
+    for ch_k, ch_vals in (params.get("hsl") or {}).items():
+        mag = abs(ch_vals.get("h", 0)) + abs(ch_vals.get("s", 0)) + abs(ch_vals.get("l", 0))
+        if mag >= 8:
+            active_hsl_names.append((mag, ch_label_map.get(ch_k, ch_k)))
+    active_hsl_names.sort(reverse=True)
+    hsl_tag = ", ".join(nm for _, nm in active_hsl_names[:2]) if active_hsl_names else "Netral"
+
+    lut_tag = "Tanpa LUT"
+    if lut_mode_idx == 0 and written_cube:
+        lut_tag = os.path.splitext(os.path.basename(written_cube))[0]
+    elif lut_mode_idx == 1 and top_lut_matches:
+        lut_tag = top_lut_matches[0]["cutflow_name"]
+
+    recipe_summary = (
+        f"WB {params['temp']:+.0f}K | Exp {params['exposure']:+.2f} | "
+        f"Con {params['contrast']:.2f} | Sat {params['saturation']:.0f} | "
+        f"HSL: {hsl_tag} | LUT: {lut_tag}"
+    )
+
     return {
         "params": params,
         "top_lut_matches": top_lut_matches,
         "residual_cube_path": written_cube,
+        "recipe_summary": recipe_summary,
     }
+
+
+def bake_full_grade_to_cutflow_cube(out_cube_path, state, node12_cube_path="", lut_size=33, out_srgb=False):
+    """
+    Bake the active clip's post-CST look (Nodes 03..10 + optional Node 12 LUT) into a standalone
+    33^3 `CutFlow_xxxxxx.cube` file so users can save any manual or CopyCat grade as a LUT!
+    """
+    if not HAS_IMAGE_DEPS:
+        return None
+    lin = np.linspace(0.0, 1.0, lut_size, dtype=np.float32)
+    b_g, g_g, r_g = np.meshgrid(lin, lin, lin, indexing="ij")
+    id_grid = np.stack([r_g.ravel(), g_g.ravel(), b_g.ravel()], axis=-1)
+
+    graded = simulate_dwg_pipeline_np(
+        id_grid,
+        state,
+        include_hsl=bool(state.get("hsl_on", True)),
+        include_tone=bool(state.get("tone_on", True)),
+        out_srgb=out_srgb,
+    )
+    if node12_cube_path and os.path.isfile(node12_cube_path) and bool(state.get("lut_on", True)):
+        graded = _apply_cube_lut_3d_np(graded, node12_cube_path)
+
+    graded = np.clip(graded, 0.0, 1.0)
+    os.makedirs(os.path.dirname(os.path.abspath(out_cube_path)), exist_ok=True)
+    cube_title = os.path.splitext(format_cutflow_lut_filename(os.path.basename(out_cube_path)))[0]
+    with open(out_cube_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(f'TITLE "{cube_title}"\n')
+        f.write("# CutFlow Studio v1.3 - Saved CutFlow_xxxxxx 3D LUT\n")
+        f.write(f"LUT_3D_SIZE {lut_size}\n")
+        f.write("DOMAIN_MIN 0.0 0.0 0.0\n")
+        f.write("DOMAIN_MAX 1.0 1.0 1.0\n\n")
+        f.writelines(f"{r:.6f} {g:.6f} {b:.6f}\n" for r, g, b in graded)
+    return out_cube_path
+
+
+
+# ==============================================================================
+# MODULE: src/core/photo_album_driver.py
+# ==============================================================================
+# -*- coding: utf-8 -*-
+"""
+CutFlow Studio v1.3.1 - Native DaVinci Resolve 21 Photo Album Driver
+Creates and updates genuine DaVinci Resolve `Photo Album` items (`Sm2MpPhotoAlbumClip`, with the
+stacked-photos Photo Album badge — NEVER a `Timeline`!), matching Resolve's native workflow:
+  1. Direct Resolve Scripting API (`CreatePhotoAlbumFromClips` / `AddPhotos`) on Resolve 21.1.2+
+  2. Pure-stdlib Windows UI Automation (`UIAutomationCore.dll` -> Resolve's Qt5 `QWindowsUiaMainProvider`)
+     driving `mediaPoolClipView` -> `Create New Photo Album Using Selected Clips...` ->
+     `UiPhotoNewPhotoAlbumDlg` (`lineEditName` + `btnCreate`) and `Add Photo(s) to Album` on Resolve 21.0+!
+"""
+
+import os
+import time
+import ctypes
+import platform
+import subprocess
+
+
+# ==============================================================================
+# WINDOWS PURE-STDLIB CTYPES UI AUTOMATION + INPUT HELPERS (64-BIT VERIFIED)
+# ==============================================================================
+if platform.system() == "Windows":
+    from ctypes import wintypes
+
+    _user32 = ctypes.windll.user32
+    _kernel32 = ctypes.windll.kernel32
+    _ole32 = ctypes.windll.ole32
+    _oleaut32 = ctypes.windll.oleaut32
+
+    _oleaut32.SysAllocString.argtypes = [ctypes.c_wchar_p]
+    _oleaut32.SysAllocString.restype = ctypes.c_void_p
+    _oleaut32.SysFreeString.argtypes = [ctypes.c_void_p]
+
+    try:
+        _user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        _user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        _HAS_THREAD_DPI = True
+    except Exception:
+        _HAS_THREAD_DPI = False
+
+    class _GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", wintypes.DWORD),
+            ("Data2", wintypes.WORD),
+            ("Data3", wintypes.WORD),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
+
+        def __init__(self, guid_str):
+            super().__init__()
+            _ole32.CLSIDFromString(ctypes.c_wchar_p(guid_str), ctypes.byref(self))
+
+    class _BRECORD(ctypes.Structure):
+        _fields_ = [("pvRecord", ctypes.c_void_p), ("pRecInfo", ctypes.c_void_p)]
+
+    class _VAR_UNION(ctypes.Union):
+        _fields_ = [
+            ("llVal", ctypes.c_longlong),
+            ("lVal", ctypes.c_long),
+            ("bstrVal", ctypes.c_void_p),
+            ("boolVal", ctypes.c_short),
+            ("brecVal", _BRECORD),
+        ]
+
+    class _VARIANT(ctypes.Structure):
+        _fields_ = [
+            ("vt", ctypes.c_ushort),
+            ("wReserved1", ctypes.c_ushort),
+            ("wReserved2", ctypes.c_ushort),
+            ("wReserved3", ctypes.c_ushort),
+            ("u", _VAR_UNION),
+        ]
+
+    class _MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class _KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT)]
+
+    class _INPUT(ctypes.Structure):
+        _fields_ = [("type", wintypes.DWORD), ("u", _INPUT_UNION)]
+
+    _CLSID_CUIAutomation = _GUID("{FF48DBA4-60EF-4201-AA87-54103EEF594E}")
+    _IID_IUIAutomation = _GUID("{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
+
+    # UIA Property & Pattern Constants
+    _UIA_ControlTypePropertyId = 30003
+    _UIA_NamePropertyId = 30005
+    _UIA_AutomationIdPropertyId = 30011
+    _UIA_ClassNamePropertyId = 30012
+
+    _UIA_InvokePatternId = 10000
+    _UIA_ValuePatternId = 10002
+    _UIA_ExpandCollapsePatternId = 10005
+    _UIA_SelectionItemPatternId = 10010
+
+    _UIA_MenuControlTypeId = 50009
+    _UIA_MenuItemControlTypeId = 50011
+
+    _TreeScope_Children = 2
+    _TreeScope_Descendants = 4
+
+    _INPUT_MOUSE = 0
+    _INPUT_KEYBOARD = 1
+    _KEYEVENTF_KEYUP = 0x0002
+    _KEYEVENTF_UNICODE = 0x0004
+    _MOUSEEVENTF_LEFTDOWN = 0x0002
+    _MOUSEEVENTF_LEFTUP = 0x0004
+    _MOUSEEVENTF_RIGHTDOWN = 0x0008
+    _MOUSEEVENTF_RIGHTUP = 0x0010
+
+    _VK_BACK = 0x08
+    _VK_RETURN = 0x0D
+    _VK_SHIFT = 0x10
+    _VK_CONTROL = 0x11
+    _VK_ESCAPE = 0x1B
+    _VK_APPS = 0x5D
+    _VK_F10 = 0x79
+    _VK_A = 0x41
+
+    def _vtable_call(ptr, slot, restype, *argtypes):
+        vtbl = ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        proto = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)
+        return proto(vtbl[slot])
+
+    def _com_release(ptr):
+        if ptr and getattr(ptr, "value", None):
+            try:
+                _vtable_call(ptr, 2, wintypes.ULONG)(ptr)
+            except Exception:
+                pass
+            ptr.value = None
+
+    class _DpiGuard:
+        def __enter__(self):
+            self._prev = None
+            if _HAS_THREAD_DPI:
+                try:
+                    self._prev = _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+                except Exception:
+                    self._prev = None
+            return self
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            if _HAS_THREAD_DPI and self._prev:
+                try:
+                    _user32.SetThreadDpiAwarenessContext(self._prev)
+                except Exception:
+                    pass
+
+    def _send_vk(vk_code, key_up=False):
+        inp = _INPUT()
+        inp.type = _INPUT_KEYBOARD
+        inp.u.ki.wVk = vk_code
+        inp.u.ki.dwFlags = _KEYEVENTF_KEYUP if key_up else 0
+        _user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+
+    def _tap_vk(vk_code):
+        _send_vk(vk_code, False)
+        _send_vk(vk_code, True)
+
+    def _send_chord(mod_vk, key_vk):
+        _send_vk(mod_vk, False)
+        _tap_vk(key_vk)
+        _send_vk(mod_vk, True)
+
+    def _type_unicode_text(text):
+        """Send exact Unicode characters via KEYEVENTF_UNICODE without touching user Clipboard."""
+        s = str(text or "")
+        if not s:
+            return
+        arr_type = _INPUT * (len(s) * 2)
+        events = arr_type()
+        idx = 0
+        for ch in s:
+            code = ord(ch)
+            events[idx].type = _INPUT_KEYBOARD
+            events[idx].u.ki.wVk = 0
+            events[idx].u.ki.wScan = code
+            events[idx].u.ki.dwFlags = _KEYEVENTF_UNICODE
+            idx += 1
+            events[idx].type = _INPUT_KEYBOARD
+            events[idx].u.ki.wVk = 0
+            events[idx].u.ki.wScan = code
+            events[idx].u.ki.dwFlags = _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP
+            idx += 1
+        _user32.SendInput(idx, ctypes.byref(events), ctypes.sizeof(_INPUT))
+
+    def _mouse_click_at(x, y, right=False, double=False, restore_cursor=True):
+        orig = wintypes.POINT()
+        _user32.GetCursorPos(ctypes.byref(orig))
+        _user32.SetCursorPos(int(x), int(y))
+        time.sleep(0.025)
+
+        down_flag = _MOUSEEVENTF_RIGHTDOWN if right else _MOUSEEVENTF_LEFTDOWN
+        up_flag = _MOUSEEVENTF_RIGHTUP if right else _MOUSEEVENTF_LEFTUP
+
+        clicks = 2 if double else 1
+        for i in range(clicks):
+            inp_d = _INPUT()
+            inp_d.type = _INPUT_MOUSE
+            inp_d.u.mi.dwFlags = down_flag
+            inp_u = _INPUT()
+            inp_u.type = _INPUT_MOUSE
+            inp_u.u.mi.dwFlags = up_flag
+            _user32.SendInput(1, ctypes.byref(inp_d), ctypes.sizeof(_INPUT))
+            time.sleep(0.015)
+            _user32.SendInput(1, ctypes.byref(inp_u), ctypes.sizeof(_INPUT))
+            if i + 1 < clicks:
+                time.sleep(0.04)
+
+        if restore_cursor:
+            time.sleep(0.03)
+            _user32.SetCursorPos(orig.x, orig.y)
+
+    class _WinUIASession:
+        """Lightweight pure-ctypes COM wrapper around Windows IUIAutomation."""
+
+        def __init__(self):
+            _ole32.CoInitialize(None)
+            self.uia = ctypes.c_void_p()
+            hr = _ole32.CoCreateInstance(
+                ctypes.byref(_CLSID_CUIAutomation),
+                None,
+                1,
+                ctypes.byref(_IID_IUIAutomation),
+                ctypes.byref(self.uia),
+            )
+            if hr != 0 or not self.uia.value:
+                raise RuntimeError(f"IUIAutomation init failed (0x{hr & 0xFFFFFFFF:X})")
+            self.true_cond = ctypes.c_void_p()
+            _vtable_call(self.uia, 21, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(
+                self.uia, ctypes.byref(self.true_cond)
+            )
+
+        def close(self):
+            _com_release(self.true_cond)
+            _com_release(self.uia)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            self.close()
+
+        def root_element(self):
+            out = ctypes.c_void_p()
+            _vtable_call(self.uia, 5, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(self.uia, ctypes.byref(out))
+            return out
+
+        def element_from_hwnd(self, hwnd):
+            out = ctypes.c_void_p()
+            _vtable_call(self.uia, 6, ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+                self.uia, ctypes.c_void_p(hwnd), ctypes.byref(out)
+            )
+            return out
+
+        def create_str_cond(self, prop_id, text_val):
+            bstr = _oleaut32.SysAllocString(str(text_val))
+            var = _VARIANT()
+            var.vt = 8  # VT_BSTR
+            var.u.bstrVal = bstr
+            cond = ctypes.c_void_p()
+            try:
+                _vtable_call(
+                    self.uia,
+                    23,
+                    ctypes.c_long,
+                    ctypes.c_int,
+                    ctypes.POINTER(_VARIANT),
+                    ctypes.POINTER(ctypes.c_void_p),
+                )(self.uia, int(prop_id), ctypes.byref(var), ctypes.byref(cond))
+            finally:
+                if bstr:
+                    _oleaut32.SysFreeString(bstr)
+            return cond
+
+        def create_int_cond(self, prop_id, int_val):
+            var = _VARIANT()
+            var.vt = 3  # VT_I4
+            var.u.lVal = int(int_val)
+            cond = ctypes.c_void_p()
+            _vtable_call(
+                self.uia,
+                23,
+                ctypes.c_long,
+                ctypes.c_int,
+                ctypes.POINTER(_VARIANT),
+                ctypes.POINTER(ctypes.c_void_p),
+            )(self.uia, int(prop_id), ctypes.byref(var), ctypes.byref(cond))
+            return cond
+
+        def find_all(self, parent_ptr, scope, cond_ptr):
+            if not parent_ptr or not parent_ptr.value or not cond_ptr or not cond_ptr.value:
+                return []
+            arr = ctypes.c_void_p()
+            hr = _vtable_call(
+                parent_ptr,
+                6,
+                ctypes.c_long,
+                ctypes.c_int,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_void_p),
+            )(parent_ptr, int(scope), cond_ptr, ctypes.byref(arr))
+            if hr != 0 or not arr.value:
+                return []
+            cnt = ctypes.c_int()
+            _vtable_call(arr, 3, ctypes.c_long, ctypes.POINTER(ctypes.c_int))(arr, ctypes.byref(cnt))
+            items = []
+            fn_get = _vtable_call(arr, 4, ctypes.c_long, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))
+            for i in range(cnt.value):
+                el = ctypes.c_void_p()
+                if fn_get(arr, i, ctypes.byref(el)) == 0 and el.value:
+                    items.append(el)
+            _com_release(arr)
+            return items
+
+        def find_first(self, parent_ptr, scope, cond_ptr):
+            if not parent_ptr or not parent_ptr.value or not cond_ptr or not cond_ptr.value:
+                return ctypes.c_void_p()
+            el = ctypes.c_void_p()
+            _vtable_call(
+                parent_ptr,
+                5,
+                ctypes.c_long,
+                ctypes.c_int,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_void_p),
+            )(parent_ptr, int(scope), cond_ptr, ctypes.byref(el))
+            return el
+
+        @staticmethod
+        def _bstr_slot(el_ptr, slot):
+            if not el_ptr or not el_ptr.value:
+                return ""
+            bstr = ctypes.c_void_p()
+            hr = _vtable_call(el_ptr, slot, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(
+                el_ptr, ctypes.byref(bstr)
+            )
+            if hr != 0 or not bstr.value:
+                return ""
+            val = ctypes.wstring_at(bstr.value)
+            _oleaut32.SysFreeString(bstr)
+            return val
+
+        @staticmethod
+        def _int_slot(el_ptr, slot):
+            if not el_ptr or not el_ptr.value:
+                return 0
+            out = ctypes.c_int()
+            _vtable_call(el_ptr, slot, ctypes.c_long, ctypes.POINTER(ctypes.c_int))(el_ptr, ctypes.byref(out))
+            return int(out.value)
+
+        def get_name(self, el_ptr):
+            return self._bstr_slot(el_ptr, 23)
+
+        def get_auto_id(self, el_ptr):
+            return self._bstr_slot(el_ptr, 29)
+
+        def get_class_name(self, el_ptr):
+            return self._bstr_slot(el_ptr, 30)
+
+        def get_pid(self, el_ptr):
+            return self._int_slot(el_ptr, 20)
+
+        def get_control_type(self, el_ptr):
+            return self._int_slot(el_ptr, 21)
+
+        def is_enabled(self, el_ptr):
+            return bool(self._int_slot(el_ptr, 28))
+
+        def is_offscreen(self, el_ptr):
+            return bool(self._int_slot(el_ptr, 38))
+
+        def get_rect(self, el_ptr):
+            rc = wintypes.RECT()
+            if el_ptr and el_ptr.value:
+                _vtable_call(el_ptr, 43, ctypes.c_long, ctypes.POINTER(wintypes.RECT))(el_ptr, ctypes.byref(rc))
+            return (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom))
+
+        @staticmethod
+        def set_focus(el_ptr):
+            if not el_ptr or not el_ptr.value:
+                return False
+            return _vtable_call(el_ptr, 3, ctypes.c_long)(el_ptr) == 0
+
+        @staticmethod
+        def _get_pattern(el_ptr, pattern_id):
+            if not el_ptr or not el_ptr.value:
+                return ctypes.c_void_p()
+            pat = ctypes.c_void_p()
+            hr = _vtable_call(el_ptr, 16, ctypes.c_long, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(
+                el_ptr, int(pattern_id), ctypes.byref(pat)
+            )
+            if hr != 0:
+                return ctypes.c_void_p()
+            return pat
+
+        def invoke(self, el_ptr):
+            pat = self._get_pattern(el_ptr, _UIA_InvokePatternId)
+            if not pat.value:
+                return False
+            try:
+                return _vtable_call(pat, 3, ctypes.c_long)(pat) == 0
+            finally:
+                _com_release(pat)
+
+        def expand(self, el_ptr):
+            pat = self._get_pattern(el_ptr, _UIA_ExpandCollapsePatternId)
+            if not pat.value:
+                return False
+            try:
+                return _vtable_call(pat, 3, ctypes.c_long)(pat) == 0
+            finally:
+                _com_release(pat)
+
+        def select_item(self, el_ptr, add=False):
+            pat = self._get_pattern(el_ptr, _UIA_SelectionItemPatternId)
+            if not pat.value:
+                return False
+            try:
+                slot = 4 if add else 3
+                return _vtable_call(pat, slot, ctypes.c_long)(pat) == 0
+            finally:
+                _com_release(pat)
+
+        def is_item_selected(self, el_ptr):
+            pat = self._get_pattern(el_ptr, _UIA_SelectionItemPatternId)
+            if not pat.value:
+                return False
+            try:
+                out = ctypes.c_int()
+                if _vtable_call(pat, 6, ctypes.c_long, ctypes.POINTER(ctypes.c_int))(pat, ctypes.byref(out)) == 0:
+                    return bool(out.value)
+                return False
+            finally:
+                _com_release(pat)
+
+    def _find_resolve_and_cutflow_hwnds():
+        """Return (resolve_main_hwnd, resolve_pid, cutflow_hwnds)."""
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+        candidates = []
+        cutflow_hwnds = []
+
+        def _enum_cb(hwnd, _lp):
+            if not _user32.IsWindowVisible(hwnd):
+                return True
+            n_len = _user32.GetWindowTextLengthW(hwnd)
+            t_buf = ctypes.create_unicode_buffer(n_len + 2)
+            _user32.GetWindowTextW(hwnd, t_buf, n_len + 1)
+            title = t_buf.value or ""
+
+            if "cutflow studio" in title.lower():
+                cutflow_hwnds.append(hwnd)
+                return True
+
+            pid = wintypes.DWORD()
+            _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            hproc = _kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+            exe_path = ""
+            if hproc:
+                p_buf = ctypes.create_unicode_buffer(512)
+                sz = wintypes.DWORD(512)
+                _kernel32.QueryFullProcessImageNameW(hproc, 0, p_buf, ctypes.byref(sz))
+                _kernel32.CloseHandle(hproc)
+                exe_path = p_buf.value or ""
+
+            if os.path.basename(exe_path).lower() == "resolve.exe":
+                rc = wintypes.RECT()
+                _user32.GetWindowRect(hwnd, ctypes.byref(rc))
+                area = max(0, rc.right - rc.left) * max(0, rc.bottom - rc.top)
+                if area > 40000:
+                    score = area + (10_000_000 if "davinci resolve" in title.lower() else 0)
+                    candidates.append((score, hwnd, pid.value))
+            return True
+
+        _user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+        if not candidates:
+            return None, 0, cutflow_hwnds
+        candidates.sort(reverse=True)
+        return candidates[0][1], candidates[0][2], cutflow_hwnds
+
+    class _NudgeCutFlowGuard:
+        """Temporarily moves CutFlow floating dialog aside during Resolve Qt menu/dialog automation."""
+
+        def __init__(self, cutflow_hwnds):
+            self._saved = []
+            for h in (cutflow_hwnds or []):
+                rc = wintypes.RECT()
+                if _user32.GetWindowRect(h, ctypes.byref(rc)):
+                    w = rc.right - rc.left
+                    h_px = rc.bottom - rc.top
+                    self._saved.append((h, rc.left, rc.top, w, h_px))
+                    _user32.SetWindowPos(h, 0, -3200, rc.top, w, h_px, 0x0014)  # SWP_NOACTIVATE | SWP_NOZORDER
+
+        def __enter__(self):
+            if self._saved:
+                time.sleep(0.025)
+            return self
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            for h, left, top, w, h_px in self._saved:
+                try:
+                    _user32.SetWindowPos(h, 0, left, top, w, h_px, 0x0014)
+                except Exception:
+                    pass
+
+
+# ==============================================================================
+# WINDOWS NATIVE PHOTO ALBUM UI AUTOMATION WORKFLOW
+# ==============================================================================
+def _find_visible_clip_view_win(sess, win_el):
+    cond = sess.create_str_cond(_UIA_AutomationIdPropertyId, "mediaPoolClipView")
+    try:
+        views = sess.find_all(win_el, _TreeScope_Descendants, cond)
+    finally:
+        _com_release(cond)
+
+    best = ctypes.c_void_p()
+    best_area = 0
+    for v in views:
+        l, t, r, b = sess.get_rect(v)
+        w, h = r - l, b - t
+        if not sess.is_offscreen(v) and w >= 80 and h >= 50 and (w * h) > best_area:
+            if best.value:
+                _com_release(best)
+            best = v
+            best_area = w * h
+        else:
+            _com_release(v)
+    return best
+
+
+def _find_open_resolve_qmenus_win(sess, resolve_pid):
+    """Find visible Qt popup QMenu elements belonging to Resolve.exe."""
+    root = sess.root_element()
+    menus = []
+    try:
+        top_children = sess.find_all(root, _TreeScope_Children, sess.true_cond)
+        for ch in top_children:
+            keep = False
+            if sess.get_pid(ch) == resolve_pid and not sess.is_offscreen(ch):
+                cls = sess.get_class_name(ch)
+                ct = sess.get_control_type(ch)
+                l, t, r, b = sess.get_rect(ch)
+                if (ct == _UIA_MenuControlTypeId or "QMenu" in cls or "Popup" in cls) and (r - l) > 30 and (b - t) > 15:
+                    menus.append(ch)
+                    keep = True
+            if not keep:
+                _com_release(ch)
+    finally:
+        _com_release(root)
+    return menus
+
+
+def _find_menu_item_in_qmenus_win(sess, menus, match_fn):
+    for m in menus:
+        descendants = sess.find_all(m, _TreeScope_Descendants, sess.true_cond)
+        found = ctypes.c_void_p()
+        for d in descendants:
+            if not found.value:
+                nm = (sess.get_name(d) or "").strip()
+                if nm and sess.is_enabled(d) and match_fn(nm):
+                    found = d
+                    continue
+            _com_release(d)
+        if found.value:
+            return found
+    return ctypes.c_void_p()
+
+
+def _find_new_photo_album_dialog_win(sess, resolve_pid, win_el):
+    """Locate UiPhotoNewPhotoAlbumDlg -> (dlg_el, line_edit_el, btn_create_el)."""
+    search_roots = []
+    root = sess.root_element()
+    try:
+        for ch in sess.find_all(root, _TreeScope_Children, sess.true_cond):
+            if sess.get_pid(ch) == resolve_pid and not sess.is_offscreen(ch):
+                search_roots.append(ch)
+            else:
+                _com_release(ch)
+    finally:
+        _com_release(root)
+
+    cond_edit = sess.create_str_cond(_UIA_AutomationIdPropertyId, "lineEditName")
+    cond_btn = sess.create_str_cond(_UIA_AutomationIdPropertyId, "btnCreate")
+    try:
+        for sr in search_roots:
+            ed = sess.find_first(sr, _TreeScope_Descendants, cond_edit)
+            bt = sess.find_first(sr, _TreeScope_Descendants, cond_btn)
+            if ed.value and bt.value:
+                for other in search_roots:
+                    if other.value != sr.value:
+                        _com_release(other)
+                return sr, ed, bt
+            _com_release(ed)
+            _com_release(bt)
+
+        # Fallback: check descendants of main Resolve window directly
+        ed = sess.find_first(win_el, _TreeScope_Descendants, cond_edit)
+        bt = sess.find_first(win_el, _TreeScope_Descendants, cond_btn)
+        if ed.value and bt.value:
+            for sr in search_roots:
+                _com_release(sr)
+            return ctypes.c_void_p(), ed, bt
+        _com_release(ed)
+        _com_release(bt)
+    finally:
+        _com_release(cond_edit)
+        _com_release(cond_btn)
+
+    for sr in search_roots:
+        _com_release(sr)
+    return ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+
+
+def _match_clip_ui_items_win(sess, clip_view_el, target_names):
+    """Find child UIA items inside mediaPoolClipView matching target clip names/stems."""
+    stems = []
+    for nm in target_names:
+        s = str(nm or "").strip()
+        if s:
+            stems.append((s.lower(), os.path.splitext(s)[0].lower()))
+
+    children = sess.find_all(clip_view_el, _TreeScope_Descendants, sess.true_cond)
+    matched = []
+    selected_any = []
+    for ch in children:
+        l, t, r, b = sess.get_rect(ch)
+        w, h = r - l, b - t
+        if sess.is_offscreen(ch) or w < 16 or h < 14 or w > 900 or h > 500:
+            _com_release(ch)
+            continue
+        ui_nm = (sess.get_name(ch) or "").strip().lower()
+        ui_clean = ui_nm.rstrip(".")
+        is_sel = sess.is_item_selected(ch)
+        is_hit = False
+        if ui_nm:
+            for full_low, stem_low in stems:
+                if (
+                    ui_nm == full_low
+                    or ui_nm == stem_low
+                    or full_low.startswith(ui_clean)
+                    or stem_low.startswith(ui_clean)
+                    or ui_nm.startswith(stem_low)
+                ) and len(ui_clean) >= 3:
+                    is_hit = True
+                    break
+        if is_hit:
+            matched.append(ch)
+            if is_sel:
+                selected_any.append(ch)
+        elif is_sel:
+            selected_any.append(ch)
+        else:
+            _com_release(ch)
+    return matched, selected_any
+
+
+def _open_clip_context_menu_win(sess, resolve_hwnd, resolve_pid, cutflow_hwnds, clip_view_el, target_names, folder_clips, mp, first_photo_item, user_had_selection):
+    """
+    Ensure target photos are selected in mediaPoolClipView and open Resolve's clip context menu
+    without clearing multi-selection!
+    """
+    _user32.SetForegroundWindow(resolve_hwnd)
+    time.sleep(0.04)
+
+    matched_els, selected_els = _match_clip_ui_items_win(sess, clip_view_el, target_names)
+    click_rect = None
+
+    try:
+        # If user hadn't explicitly selected photos in Media Pool, select all target photos now!
+        if not user_had_selection:
+            if matched_els:
+                sess.select_item(matched_els[0], add=False)
+                for extra_el in matched_els[1:]:
+                    sess.select_item(extra_el, add=True)
+                click_rect = sess.get_rect(matched_els[0])
+            elif first_photo_item is not None and hasattr(mp, "SetSelectedClip"):
+                try:
+                    mp.SetSelectedClip(first_photo_item)
+                except Exception:
+                    pass
+        else:
+            # Preserve existing multi-selection; pick rect of an already-selected photo item!
+            if selected_els:
+                click_rect = sess.get_rect(selected_els[0])
+            elif matched_els:
+                click_rect = sess.get_rect(matched_els[0])
+
+        # Tier A: Try keyboard context menu (VK_APPS, then Shift+F10) when selection is already active
+        sess.set_focus(clip_view_el)
+        time.sleep(0.03)
+        for key_fn in (lambda: _tap_vk(_VK_APPS), lambda: _send_chord(_VK_SHIFT, _VK_F10)):
+            key_fn()
+            deadline = time.time() + 0.18
+            while time.time() < deadline:
+                time.sleep(0.035)
+                menus = _find_open_resolve_qmenus_win(sess, resolve_pid)
+                if menus:
+                    # Accept only if it is the selected-clips context menu (contains 'Using Selected' or 'Add Photo')
+                    probe = _find_menu_item_in_qmenus_win(
+                        sess,
+                        menus,
+                        lambda n: ("using selected" in n.lower()) or ("add photo" in n.lower()),
+                    )
+                    if probe.value:
+                        _com_release(probe)
+                        return menus
+                    _tap_vk(_VK_ESCAPE)
+                    for m in menus:
+                        _com_release(m)
+                    time.sleep(0.04)
+                    break
+
+        # Tier B: Exact DPI-aware mouse right-click on the selected clip item's center!
+        if click_rect is None:
+            vl, vt, vr, vb = sess.get_rect(clip_view_el)
+            # Estimate tile center inside mediaPoolClipView if custom-painted without child UIA rects
+            idx_in_bin = 0
+            if first_photo_item is not None and folder_clips:
+                first_nm = str(first_photo_item.GetName() or "")
+                for idx_c, fc in enumerate(folder_clips):
+                    try:
+                        if (fc.GetName() or "") == first_nm:
+                            idx_in_bin = idx_c
+                            break
+                    except Exception:
+                        pass
+            cols = max(1, (vr - vl - 24) // 136)
+            col_i = idx_in_bin % cols
+            row_i = idx_in_bin // cols
+            cx = min(vr - 24, vl + 68 + col_i * 136)
+            cy = min(vb - 20, vt + 52 + row_i * 108)
+        else:
+            cx = (click_rect[0] + click_rect[2]) // 2
+            cy = (click_rect[1] + click_rect[3]) // 2
+
+        _user32.SetForegroundWindow(resolve_hwnd)
+        time.sleep(0.025)
+        _mouse_click_at(cx, cy, right=True, restore_cursor=True)
+
+        deadline = time.time() + 0.45
+        while time.time() < deadline:
+            time.sleep(0.04)
+            menus = _find_open_resolve_qmenus_win(sess, resolve_pid)
+            if menus:
+                return menus
+        return []
+    finally:
+        seen_ptrs = set()
+        for el in matched_els + selected_els:
+            if el.value and el.value not in seen_ptrs:
+                seen_ptrs.add(el.value)
+                _com_release(el)
+
+
+def _invoke_or_click_menu_item_win(sess, item_el):
+    l, t, r, b = sess.get_rect(item_el)
+    if sess.invoke(item_el):
+        return True
+    if r > l and b > t:
+        cx, cy = (l + r) // 2, (t + b) // 2
+        _mouse_click_at(cx, cy, right=False, restore_cursor=True)
+        return True
+    return False
+
+
+def create_or_append_photo_album_win_uia(
+    resolve,
+    project,
+    mp,
+    album_name,
+    photo_items,
+    is_existing_album=False,
+    user_had_selection=False,
+    album_checker_fn=None,
+):
+    """
+    Drive DaVinci Resolve 21's native Qt UI on Windows to create a genuine `Photo Album`
+    (`Sm2MpPhotoAlbumClip`) or append selected photos via `Add Photo(s) to Album`.
+    Returns (ok: bool, message: str).
+    """
+    if platform.system() != "Windows":
+        return False, "Windows UIA driver hanya untuk Windows."
+
+    with _DpiGuard():
+        resolve_hwnd, resolve_pid, cutflow_hwnds = _find_resolve_and_cutflow_hwnds()
+        if not resolve_hwnd:
+            return False, "Jendela utama DaVinci Resolve tidak ditemukan."
+
+        orig_page = None
+        switched_to_media = False
+        try:
+            orig_page = resolve.GetCurrentPage()
+        except Exception:
+            orig_page = None
+
+        with _NudgeCutFlowGuard(cutflow_hwnds), _WinUIASession() as sess:
+            win_el = sess.element_from_hwnd(resolve_hwnd)
+            if not win_el.value:
+                return False, "Gagal terhubung ke UI DaVinci Resolve."
+
+            clip_view = ctypes.c_void_p()
+            try:
+                clip_view = _find_visible_clip_view_win(sess, win_el)
+                if not clip_view.value:
+                    # Media Pool panel is hidden on active page -> open Media Page briefly where Media Pool is always visible!
+                    try:
+                        resolve.OpenPage("media")
+                        switched_to_media = True
+                    except Exception:
+                        pass
+                    deadline = time.time() + 1.0
+                    while time.time() < deadline and not clip_view.value:
+                        time.sleep(0.08)
+                        clip_view = _find_visible_clip_view_win(sess, win_el)
+
+                if not clip_view.value:
+                    return (
+                        False,
+                        "Buka panel Media Pool di DaVinci Resolve, pilih foto, lalu klik '+ Photo Album' kembali.",
+                    )
+
+                folder = mp.GetCurrentFolder()
+                folder_clips = (folder.GetClipList() or []) if folder else []
+                photo_names = []
+                for it in photo_items:
+                    try:
+                        photo_names.append(it.GetName() or "")
+                    except Exception:
+                        pass
+
+                menus = _open_clip_context_menu_win(
+                    sess,
+                    resolve_hwnd,
+                    resolve_pid,
+                    cutflow_hwnds,
+                    clip_view,
+                    photo_names,
+                    folder_clips,
+                    mp,
+                    photo_items[0] if photo_items else None,
+                    user_had_selection=user_had_selection,
+                )
+                if not menus:
+                    return (
+                        False,
+                        "Gagal membuka menu Photo Album di Media Pool. Pastikan foto terpilih terlihat di Media Pool.",
+                    )
+
+                try:
+                    if not is_existing_album:
+                        # --- CREATE NEW PHOTO ALBUM ---
+                        create_item = _find_menu_item_in_qmenus_win(
+                            sess,
+                            menus,
+                            lambda n: ("create new photo album" in n.lower()) or (n.lower().strip(".") == "new photo album"),
+                        )
+                        if not create_item.value:
+                            _tap_vk(_VK_ESCAPE)
+                            return (
+                                False,
+                                "Menu 'Create New Photo Album Using Selected Clips...' tidak muncul. Pastikan yang dipilih adalah foto di Media Pool.",
+                            )
+                        try:
+                            _invoke_or_click_menu_item_win(sess, create_item)
+                        finally:
+                            _com_release(create_item)
+
+                        # Wait for UiPhotoNewPhotoAlbumDlg (lineEditName + btnCreate)
+                        dlg_el, edt_el, btn_el = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+                        deadline = time.time() + 1.4
+                        while time.time() < deadline:
+                            time.sleep(0.05)
+                            dlg_el, edt_el, btn_el = _find_new_photo_album_dialog_win(sess, resolve_pid, win_el)
+                            if edt_el.value and btn_el.value:
+                                break
+
+                        if not edt_el.value or not btn_el.value:
+                            return False, "Dialog 'Create Photo Album' DaVinci Resolve tidak merespons."
+
+                        try:
+                            sess.set_focus(edt_el)
+                            el_l, el_t, el_r, el_b = sess.get_rect(edt_el)
+                            if el_r > el_l and el_b > el_t:
+                                _mouse_click_at((el_l + el_r) // 2, (el_t + el_b) // 2, right=False, restore_cursor=True)
+                            time.sleep(0.03)
+                            _send_chord(_VK_CONTROL, _VK_A)
+                            time.sleep(0.02)
+                            _tap_vk(_VK_BACK)
+                            time.sleep(0.02)
+                            _type_unicode_text(album_name)
+                            time.sleep(0.04)
+
+                            if not sess.invoke(btn_el):
+                                _tap_vk(_VK_RETURN)
+                            else:
+                                time.sleep(0.06)
+                                # Press Enter if dialog still lingered (e.g. focus needed confirmation)
+                                d2, e2, b2 = _find_new_photo_album_dialog_win(sess, resolve_pid, win_el)
+                                if e2.value:
+                                    _tap_vk(_VK_RETURN)
+                                _com_release(d2)
+                                _com_release(e2)
+                                _com_release(b2)
+                        finally:
+                            _com_release(dlg_el)
+                            _com_release(edt_el)
+                            _com_release(btn_el)
+
+                        # Confirm new Photo Album item appears in current Media Pool folder
+                        deadline = time.time() + 1.2
+                        created_ok = False
+                        while time.time() < deadline:
+                            time.sleep(0.06)
+                            cur_f = mp.GetCurrentFolder()
+                            for c_it in ((cur_f.GetClipList() or []) if cur_f else []):
+                                try:
+                                    if (c_it.GetName() or "").strip() == album_name:
+                                        if album_checker_fn is None or album_checker_fn(c_it):
+                                            created_ok = True
+                                            break
+                                except Exception:
+                                    pass
+                            if created_ok:
+                                break
+
+                        if not created_ok:
+                            return (
+                                False,
+                                f"Photo Album '{album_name}' gagal dibuat (pastikan nama '{album_name}' belum terpakai).",
+                            )
+                        return True, f"Photo Album '{album_name}' berhasil dibuat ({len(photo_items)} foto)."
+
+                    else:
+                        # --- ADD SELECTED PHOTOS TO EXISTING PHOTO ALBUM ---
+                        add_sub_item = _find_menu_item_in_qmenus_win(
+                            sess,
+                            menus,
+                            lambda n: ("add photo" in n.lower() and "album" in n.lower()),
+                        )
+                        if not add_sub_item.value:
+                            _tap_vk(_VK_ESCAPE)
+                            return (
+                                False,
+                                f"Menu 'Add Photo(s) to Album' tidak tersedia untuk menambahkan foto ke '{album_name}'.",
+                            )
+                        try:
+                            sess.expand(add_sub_item)
+                            al, at, ar, ab = sess.get_rect(add_sub_item)
+                            if ar > al and ab > at:
+                                _user32.SetCursorPos((al + ar) // 2, (at + ab) // 2)
+                            time.sleep(0.16)
+
+                            all_menus = _find_open_resolve_qmenus_win(sess, resolve_pid)
+                            try:
+                                target_alb_item = _find_menu_item_in_qmenus_win(
+                                    sess,
+                                    all_menus,
+                                    lambda n: n.strip().lower() == album_name.strip().lower(),
+                                )
+                                if not target_alb_item.value:
+                                    _tap_vk(_VK_ESCAPE)
+                                    return False, f"Photo Album '{album_name}' tidak ditemukan di daftar 'Add Photo(s) to Album'."
+                                try:
+                                    _invoke_or_click_menu_item_win(sess, target_alb_item)
+                                finally:
+                                    _com_release(target_alb_item)
+                            finally:
+                                for am in all_menus:
+                                    _com_release(am)
+                        finally:
+                            _com_release(add_sub_item)
+
+                        time.sleep(0.15)
+                        # Open the updated Photo Album so it becomes active immediately
+                        _open_existing_album_item_in_view_win(
+                            sess, resolve_hwnd, resolve_pid, cutflow_hwnds, clip_view, album_name
+                        )
+                        return True, f"+{len(photo_items)} foto ditambahkan ke Photo Album '{album_name}'."
+                finally:
+                    for m in menus:
+                        _com_release(m)
+            finally:
+                _com_release(clip_view)
+                _com_release(win_el)
+                if switched_to_media and orig_page in ("photo", "color"):
+                    try:
+                        resolve.OpenPage(orig_page)
+                    except Exception:
+                        pass
+
+
+def _open_existing_album_item_in_view_win(sess, resolve_hwnd, resolve_pid, cutflow_hwnds, clip_view_el, album_name):
+    matched, _ = _match_clip_ui_items_win(sess, clip_view_el, [album_name])
+    if not matched:
+        return False
+    try:
+        l, t, r, b = sess.get_rect(matched[0])
+        if r > l and b > t:
+            cx, cy = (l + r) // 2, (t + b) // 2
+            _user32.SetForegroundWindow(resolve_hwnd)
+            _mouse_click_at(cx, cy, right=True, restore_cursor=True)
+            time.sleep(0.12)
+            menus = _find_open_resolve_qmenus_win(sess, resolve_pid)
+            try:
+                open_it = _find_menu_item_in_qmenus_win(sess, menus, lambda n: n.strip().lower() == "open album")
+                if open_it.value:
+                    try:
+                        _invoke_or_click_menu_item_win(sess, open_it)
+                        return True
+                    finally:
+                        _com_release(open_it)
+                _tap_vk(_VK_ESCAPE)
+            finally:
+                for m in menus:
+                    _com_release(m)
+            _mouse_click_at(cx, cy, right=False, double=True, restore_cursor=True)
+            return True
+    finally:
+        for el in matched:
+            _com_release(el)
+    return False
+
+
+def open_existing_photo_album_win_uia(resolve, album_name):
+    """Open an existing Photo Album item in Media Pool so it becomes the active Photo Album."""
+    if platform.system() != "Windows":
+        return False
+    with _DpiGuard():
+        resolve_hwnd, resolve_pid, cutflow_hwnds = _find_resolve_and_cutflow_hwnds()
+        if not resolve_hwnd:
+            return False
+        with _NudgeCutFlowGuard(cutflow_hwnds), _WinUIASession() as sess:
+            win_el = sess.element_from_hwnd(resolve_hwnd)
+            if not win_el.value:
+                return False
+            clip_view = _find_visible_clip_view_win(sess, win_el)
+            try:
+                if not clip_view.value:
+                    return False
+                return _open_existing_album_item_in_view_win(
+                    sess, resolve_hwnd, resolve_pid, cutflow_hwnds, clip_view, album_name
+                )
+            finally:
+                _com_release(clip_view)
+                _com_release(win_el)
+
+
+def create_photo_album_macos_applescript(album_name):
+    """macOS System Events fallback for triggering Resolve's native New Photo Album dialog."""
+    if platform.system() != "Darwin":
+        return False, "AppleScript hanya tersedia di macOS."
+    escaped = str(album_name).replace("\\", "\\\\").replace('"', '\\"')
+    script = f'''
+    tell application "DaVinci Resolve" to activate
+    delay 0.15
+    tell application "System Events"
+        tell process "Resolve"
+            keystroke "{escaped}"
+            delay 0.05
+            key code 36
+        end tell
+    end tell
+    '''
+    try:
+        res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=4)
+        if res.returncode == 0:
+            return True, f"Photo Album '{album_name}' dibuat."
+    except Exception:
+        pass
+    return False, "Gagal menjalankan automasi Photo Album di macOS."
 
 
 
@@ -2028,22 +3805,25 @@ def decompose_reference_to_12nodes(
 # ==============================================================================
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.2.0 - DaVinci Resolve 21 Studio API Bridge
-Upgrades in v1.2.0:
-- Dual Sync Engine with explicit user choice: Photo Album (native Resolve 21 PhotoAlbum API +
-  Photo Bin + 1-Frame Still Strip), Video Timeline, or Both
-- True Clean Base Frame Capture (bypasses N02..N10 & N12, keeping only N01/N11 CST active)
-  so Copy Preset never double-applies previous grades
-- Full 12-Node Parameter Application (N01 CST_IN .. N12 CREATIVE_LUT) + Auto 5-Template .drx Builder
-- Active Clip UID Change Guard (prevents cross-clip state overwrite)
+CutFlow Studio v1.3.1 - DaVinci Resolve 21 Studio API Bridge
+Upgrades in v1.3.1:
+- Genuine DaVinci Resolve `Photo Album` (`Sm2MpPhotoAlbumClip`) creation & `Add Photo(s) to Album`
+  via native PhotoAlbum API + Qt Windows UI Automation driver (`photo_album_driver.py`) —
+  NEVER creates a Timeline when user chooses Photo Album!
+- Clean separation between `Photo Album` (stacked-photos clip type) and `Video Timeline` (`Sm2Timeline`).
+- Native Pure-Python 12-Node .drx Generation (`build_cutflow_12node_drx`) with real ResolveFX
+  `Color Space Transform` on Node 01 (`CST IN`) and Node 11 (`CST OUT`) + all 12 Node Labels.
 """
 
 import os
 import re
-import glob
 import json
 import math
 import shutil
+import platform
+import tempfile
+# [Bundled internal import omitted]
+# [Bundled internal import omitted]
 # [Bundled internal import omitted]
 # [Bundled internal import omitted]
 
@@ -2085,13 +3865,39 @@ def acquire_resolve_context():
 class ResolveBridge:
     """Controller for CutFlow's 12-Node Atomic pipeline, Photo Albums, and Video Timelines."""
 
-    ALBUM_PREFIX = "CutFlow Album - "
-    TIMELINE_PREFIX = "CutFlow Timeline - "
+    LEGACY_ALBUM_PREFIX = "CutFlow Album - "
 
     def __init__(self, resolve_obj, lut_catalog=None):
         self.resolve = resolve_obj
         self.lut_catalog = lut_catalog
         self._lut_list_refreshed = False
+        self._known_albums_path = os.path.join(STATE_CACHE_DIR, "known_photo_albums.json")
+        self._known_albums = self._load_known_album_names()
+
+    # --------------------------------------------------------------------------
+    # Known Photo Album Name Registry (Tracks user-named Photo Albums cleanly)
+    # --------------------------------------------------------------------------
+    def _load_known_album_names(self):
+        if os.path.exists(self._known_albums_path):
+            try:
+                with open(self._known_albums_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if isinstance(data, list):
+                        return set(str(x) for x in data if x)
+            except Exception:
+                pass
+        return set()
+
+    def _register_known_album_name(self, album_name):
+        if not album_name:
+            return
+        self._known_albums.add(str(album_name))
+        try:
+            os.makedirs(STATE_CACHE_DIR, exist_ok=True)
+            with open(self._known_albums_path, "w", encoding="utf-8") as f:
+                json.dump(sorted(self._known_albums), f, indent=2)
+        except Exception:
+            pass
 
     # --------------------------------------------------------------------------
     # LUT Discovery & System LUT Readiness
@@ -2115,19 +3921,81 @@ class ResolveBridge:
     # Media Type & Native Resolve 21 PhotoAlbum Introspection Helpers
     # --------------------------------------------------------------------------
     @staticmethod
+    def _get_all_sm2timeline_names(project):
+        """Return set of all Timeline (`Sm2Timeline`) names in the project (excludes `Sm2MpPhotoAlbumClip`)."""
+        names = set()
+        if not project:
+            return names
+        try:
+            cnt = int(project.GetTimelineCount() or 0)
+        except Exception:
+            cnt = 0
+        for idx in range(1, cnt + 1):
+            try:
+                tl = project.GetTimelineByIndex(idx)
+                if tl:
+                    nm = (tl.GetName() or "").strip()
+                    if nm:
+                        names.add(nm)
+            except Exception:
+                pass
+        return names
+
+    @classmethod
+    def is_photo_album_mp_item(cls, mp_item, project=None, known_timeline_names=None):
+        """
+        Return True ONLY if `mp_item` is a genuine DaVinci Resolve `Photo Album` (`Sm2MpPhotoAlbumClip`),
+        NEVER a `Timeline` (`Sm2MpTimelineClip`) or raw still/video media file.
+        """
+        if not mp_item:
+            return False
+        try:
+            props = mp_item.GetClipProperty() or {}
+            ctype = str(props.get("Type", "")).strip().lower()
+            fpath = str(props.get("File Path", "")).strip()
+            name = str(mp_item.GetName() or "").strip()
+        except Exception:
+            return False
+
+        if "photo album" in ctype or ctype == "album" or "still album" in ctype:
+            return True
+        if any(t in ctype for t in ("timeline", "compound", "multicam", "fusion", "generator", "title", "audio", "still", "video", "image")):
+            return False
+        if fpath or any(name.lower().endswith(ext) for ext in STILL_PHOTO_EXTENSIONS + VIDEO_MEDIA_EXTENSIONS):
+            return False
+
+        tl_names = known_timeline_names if known_timeline_names is not None else cls._get_all_sm2timeline_names(project)
+        if name and name in tl_names:
+            return False
+        if hasattr(mp_item, "GetTimeline"):
+            try:
+                if mp_item.GetTimeline() is not None:
+                    return False
+            except Exception:
+                pass
+        # Container clip in MediaPool with no external file path and not in Sm2Timeline -> Sm2MpPhotoAlbumClip
+        return bool(name and not fpath and ctype == "")
+
+    @staticmethod
     def is_still_photo_mp_item(mp_item):
         if not mp_item:
             return False
         try:
             props = mp_item.GetClipProperty() or {}
             ctype = str(props.get("Type", "")).lower()
-            fpath = str(props.get("File Path", "") or mp_item.GetName() or "").lower()
-            if "still" in ctype or "image" in ctype or "photo" in ctype:
-                return True
+            raw_fpath = str(props.get("File Path", "")).strip()
+            name_low = str(mp_item.GetName() or "").lower()
+            fpath = (raw_fpath or name_low).lower()
+            if any(k in ctype for k in ("timeline", "album", "compound", "multicam", "fusion")):
+                return False
             if any(fpath.endswith(ext) for ext in STILL_PHOTO_EXTENSIONS):
                 return True
+            if not raw_fpath:
+                return False
+            if "still" in ctype or "image" in ctype or ("photo" in ctype and "album" not in ctype):
+                return True
             frames = str(props.get("Frames", "")).strip()
-            if frames == "1" and "audio" not in ctype and "timeline" not in ctype and "album" not in ctype:
+            if frames == "1" and "audio" not in ctype:
                 return True
         except Exception:
             try:
@@ -2147,7 +4015,7 @@ class ResolveBridge:
             fpath = str(props.get("File Path", "") or mp_item.GetName() or "").lower()
             if "timeline" in ctype or "album" in ctype:
                 return False
-            if "video" in ctype:
+            if "video" in ctype and not any(fpath.endswith(ext) for ext in STILL_PHOTO_EXTENSIONS):
                 return True
             if any(fpath.endswith(ext) for ext in VIDEO_MEDIA_EXTENSIONS):
                 return True
@@ -2155,14 +4023,16 @@ class ResolveBridge:
             pass
         return False
 
-    @staticmethod
-    def _is_container_mp_item(mp_item):
+    @classmethod
+    def _is_container_mp_item(cls, mp_item, project=None, known_timeline_names=None):
         try:
             props = mp_item.GetClipProperty() or {}
             ctype = str(props.get("Type", "")).lower()
-            return ("timeline" in ctype) or ("album" in ctype)
+            if any(k in ctype for k in ("timeline", "album", "compound", "multicam", "fusion")):
+                return True
         except Exception:
-            return False
+            pass
+        return cls.is_photo_album_mp_item(mp_item, project=project, known_timeline_names=known_timeline_names)
 
     @staticmethod
     def _has_native_photo_album_api(project, mp):
@@ -2180,14 +4050,13 @@ class ResolveBridge:
     def _get_current_native_photo_album(project):
         if not project:
             return None
-        for fn_name in ("GetCurrentPhotoAlbum",):
-            if hasattr(project, fn_name):
-                try:
-                    alb = getattr(project, fn_name)()
-                    if alb:
-                        return alb
-                except Exception:
-                    pass
+        if hasattr(project, "GetCurrentPhotoAlbum"):
+            try:
+                alb = project.GetCurrentPhotoAlbum()
+                if alb:
+                    return alb
+            except Exception:
+                pass
         return None
 
     @staticmethod
@@ -2260,10 +4129,99 @@ class ResolveBridge:
         items = ResolveBridge._get_native_album_items(photo_album)
         return items[0] if items else None
 
+    def _is_photo_album_container(self, container, native_photo_album=None, project=None):
+        """
+        Detect whether `container` is a genuine DaVinci Resolve `Photo Album` (`Sm2MpPhotoAlbumClip`)
+        as opposed to a `Timeline` (`Sm2Timeline`).
+        In Resolve 21.0.4+, `GetCurrentTimeline()` wraps the active Photo Album's `Sm2Sequence`,
+        while `GetTimelineByIndex(1..N)` ONLY lists `Sm2Timeline` objects!
+        """
+        if not container:
+            return False
+        if native_photo_album is not None and container == native_photo_album:
+            return True
+        if not hasattr(container, "GetTrackCount"):
+            return True
+        name = ""
+        try:
+            name = (container.GetName() or "").strip()
+        except Exception:
+            name = ""
+        if not name:
+            return False
+        if project is not None:
+            tl_names = self._get_all_sm2timeline_names(project)
+            if name not in tl_names:
+                return True
+            alb_names = set(self.list_existing_photo_album_names(project))
+            return name in alb_names
+        return name in self._known_albums
+
+    def list_existing_photo_album_names(self, project):
+        """
+        Return sorted list of genuine DaVinci Resolve `Photo Album` names in the project
+        (strictly excludes `Timeline` objects!).
+        """
+        names = []
+        seen = set()
+        if not project:
+            return names
+        for alb in self._list_native_photo_albums(project):
+            try:
+                nm = (alb.GetName() or "").strip()
+                if nm and nm not in seen:
+                    seen.add(nm)
+                    names.append(nm)
+            except Exception:
+                pass
+
+        tl_names = self._get_all_sm2timeline_names(project)
+        mp = project.GetMediaPool() if hasattr(project, "GetMediaPool") else None
+        folders_to_scan = []
+        if mp:
+            try:
+                cur_f = mp.GetCurrentFolder()
+                if cur_f:
+                    folders_to_scan.append(cur_f)
+            except Exception:
+                pass
+            try:
+                root_f = mp.GetRootFolder()
+                if root_f and root_f not in folders_to_scan:
+                    folders_to_scan.append(root_f)
+                for sub_f in ((root_f.GetSubFolderList() or []) if root_f else []):
+                    if sub_f and sub_f not in folders_to_scan:
+                        folders_to_scan.append(sub_f)
+            except Exception:
+                pass
+
+        for fld in folders_to_scan:
+            try:
+                clip_list = fld.GetClipList() or []
+            except Exception:
+                clip_list = []
+            for it in clip_list:
+                if self.is_photo_album_mp_item(it, project=project, known_timeline_names=tl_names):
+                    try:
+                        nm = (it.GetName() or "").strip()
+                        if nm and nm not in seen:
+                            seen.add(nm)
+                            names.append(nm)
+                    except Exception:
+                        pass
+        return names
+
+    def suggest_next_photo_album_name(self, project):
+        existing = set(self.list_existing_photo_album_names(project))
+        idx = 1
+        while f"Photo Album {idx}" in existing:
+            idx += 1
+        return f"Photo Album {idx}"
+
     def get_project_timeline_clip(self):
         """
         Returns (project, active_container, active_clip_or_photo_item).
-        Supports both Video Timelines / Still Album Strips AND Resolve 21.1+ native PhotoAlbums!
+        Supports both Video Timelines / Photo Album Strips AND Resolve 21.1+ native PhotoAlbums!
         """
         if not self.resolve:
             return None, None, None
@@ -2280,14 +4238,12 @@ class ResolveBridge:
         except Exception:
             pass
 
-        # 1. If on Photo Page and a native Resolve 21 PhotoAlbum is active, inspect it first
         native_album = self._get_current_native_photo_album(project)
         if page == "photo" and native_album:
             p_item = self._get_active_item_from_native_album(native_album)
             if p_item and hasattr(p_item, "GetNodeGraph"):
                 return project, native_album, p_item
 
-        # 2. Standard Timeline / Still Album Strip
         timeline = project.GetCurrentTimeline()
         clip = None
         if timeline:
@@ -2305,7 +4261,6 @@ class ResolveBridge:
         if clip is not None:
             return project, timeline, clip
 
-        # 3. Fallback to native PhotoAlbum even on non-photo page if no timeline clip active
         if native_album:
             p_item = self._get_active_item_from_native_album(native_album)
             if p_item:
@@ -2314,25 +4269,30 @@ class ResolveBridge:
         return project, timeline, None
 
     def inspect_media_context(self):
-        """
-        Inspects active Timeline, Native Photo Album, and Media Pool folder/selection.
-        """
+        """Inspects active Timeline, Photo Album, and selected/imported Media Pool items."""
         ctx = {
             "page": None,
             "mode": "NO_MEDIA",  # TIMELINE | PHOTO_ALBUM_SYNCED | PHOTO_ALBUM_PENDING | NO_MEDIA
             "project": None,
             "timeline": None,
             "photo_album": None,
+            "active_container": None,
+            "active_album_name": "",
+            "suggested_album_name": "Photo Album 1",
+            "existing_album_names": [],
             "has_native_album_api": False,
             "clip": None,
-            "clip_name": "Belum ada klip / foto aktif",
+            "clip_name": "Belum ada foto / klip aktif",
             "clip_uid": "no_clip",
+            "is_photo_clip": False,
             "node_count": 0,
             "album_folder_name": "",
             "album_photo_items": [],
             "folder_video_items": [],
             "album_all_gradeable": [],
             "selected_mp_items": [],
+            "selected_photo_items": [],
+            "selected_video_items": [],
             "pending_new_photos": 0,
         }
         if not self.resolve:
@@ -2350,32 +4310,42 @@ class ResolveBridge:
 
         ctx["timeline"] = project.GetCurrentTimeline()
         ctx["photo_album"] = self._get_current_native_photo_album(project)
+        ctx["active_container"] = container
         ctx["clip"] = clip
 
         mp = project.GetMediaPool()
         ctx["has_native_album_api"] = self._has_native_photo_album_api(project, mp)
 
+        tl_names = self._get_all_sm2timeline_names(project)
         folder = mp.GetCurrentFolder() if mp else None
         if folder:
             try:
                 raw_folder_name = folder.GetName() or "Master"
-                if raw_folder_name.startswith(self.ALBUM_PREFIX):
-                    raw_folder_name = raw_folder_name[len(self.ALBUM_PREFIX):].strip() or "PhotoAlbum"
+                if raw_folder_name.startswith(self.LEGACY_ALBUM_PREFIX):
+                    raw_folder_name = raw_folder_name[len(self.LEGACY_ALBUM_PREFIX):].strip() or "Photo Album 1"
                 ctx["album_folder_name"] = raw_folder_name
                 raw_items = folder.GetClipList() or []
             except Exception:
                 raw_items = []
             photos = [it for it in raw_items if self.is_still_photo_mp_item(it)]
             videos = [it for it in raw_items if self.is_video_mp_item(it)]
-            gradeable = [it for it in raw_items if not self._is_container_mp_item(it)]
+            gradeable = [
+                it for it in raw_items
+                if not self._is_container_mp_item(it, project=project, known_timeline_names=tl_names)
+            ]
             ctx["album_photo_items"] = photos
             ctx["folder_video_items"] = videos
             ctx["album_all_gradeable"] = gradeable
 
         if mp and hasattr(mp, "GetSelectedClips"):
             try:
-                sel_mp = [it for it in (mp.GetSelectedClips() or []) if not self._is_container_mp_item(it)]
+                sel_mp = [
+                    it for it in (mp.GetSelectedClips() or [])
+                    if not self._is_container_mp_item(it, project=project, known_timeline_names=tl_names)
+                ]
                 ctx["selected_mp_items"] = sel_mp
+                ctx["selected_photo_items"] = [it for it in sel_mp if self.is_still_photo_mp_item(it)]
+                ctx["selected_video_items"] = [it for it in sel_mp if self.is_video_mp_item(it)]
             except Exception:
                 pass
 
@@ -2385,6 +4355,11 @@ class ResolveBridge:
             except Exception:
                 ctx["clip_name"] = "Active Item"
             ctx["clip_uid"] = self.get_clip_uid(clip)
+            try:
+                mpi = clip.GetMediaPoolItem() if hasattr(clip, "GetMediaPoolItem") else clip
+                ctx["is_photo_clip"] = self.is_still_photo_mp_item(mpi)
+            except Exception:
+                ctx["is_photo_clip"] = False
             if hasattr(clip, "GetNodeGraph"):
                 try:
                     graph = clip.GetNodeGraph()
@@ -2400,31 +4375,30 @@ class ResolveBridge:
             except Exception:
                 container_name = ""
 
-        is_native_alb = (ctx["photo_album"] is not None) and (container == ctx["photo_album"])
-        is_album_container = is_native_alb or container_name.startswith(self.ALBUM_PREFIX)
-        has_photos_in_bin = len(ctx["album_photo_items"]) > 0
+        is_album_container = self._is_photo_album_container(container, ctx["photo_album"], project=project)
+        ctx["existing_album_names"] = self.list_existing_photo_album_names(project)
+        ctx["suggested_album_name"] = self.suggest_next_photo_album_name(project)
+        if is_album_container and container_name:
+            ctx["active_album_name"] = container_name
+            ctx["is_photo_clip"] = True
+
+        has_photos_ready = len(ctx["selected_photo_items"]) > 0 or len(ctx["album_photo_items"]) > 0
         on_photo_or_media = ctx["page"] in ("photo", "media")
 
-        if has_photos_in_bin:
-            album_name = f"{self.ALBUM_PREFIX}{ctx['album_folder_name']}"
-            existing_media_ids = set()
-            nat_alb = ctx["photo_album"] if is_native_alb else self._find_native_photo_album_by_name(project, album_name)
-            if nat_alb:
-                existing_media_ids.update(self._get_container_media_ids(nat_alb))
-            target_tl = ctx["timeline"] if container_name.startswith(self.ALBUM_PREFIX) else self._find_timeline_by_name(project, album_name)
-            if target_tl:
-                existing_media_ids.update(self._get_timeline_media_ids(target_tl))
+        if is_album_container and container:
+            existing_media_ids = self._get_container_media_ids(container)
+            candidate_check = ctx["selected_photo_items"] or ctx["album_photo_items"]
             missing = [
-                p for p in ctx["album_photo_items"]
+                p for p in candidate_check
                 if self._get_mp_media_id(p) not in existing_media_ids
             ]
             ctx["pending_new_photos"] = len(missing)
 
         if clip and is_album_container:
             ctx["mode"] = "PHOTO_ALBUM_PENDING" if ctx["pending_new_photos"] > 0 else "PHOTO_ALBUM_SYNCED"
-        elif on_photo_or_media and (has_photos_in_bin or len(ctx["selected_mp_items"]) > 0):
+        elif on_photo_or_media and (has_photos_ready or len(ctx["selected_mp_items"]) > 0):
             ctx["mode"] = "PHOTO_ALBUM_PENDING"
-        elif clip is None and (has_photos_in_bin or len(ctx["selected_mp_items"]) > 0):
+        elif clip is None and (has_photos_ready or len(ctx["selected_mp_items"]) > 0):
             ctx["mode"] = "PHOTO_ALBUM_PENDING"
         elif clip is not None:
             ctx["mode"] = "TIMELINE"
@@ -2448,7 +4422,7 @@ class ResolveBridge:
         return ""
 
     def _find_timeline_by_name(self, project, target_name):
-        if not project:
+        if not project or not target_name:
             return None
         try:
             count = int(project.GetTimelineCount() or 0)
@@ -2461,27 +4435,6 @@ class ResolveBridge:
                     return tl
             except Exception:
                 pass
-        return None
-
-    def _find_or_create_photo_bin(self, mp, parent_folder, bin_name):
-        """Ensure a dedicated Photo Album Bin exists in Media Pool so Photo Page displays it cleanly."""
-        if not mp or not parent_folder:
-            return None
-        try:
-            cur_name = parent_folder.GetName() or ""
-            if cur_name == bin_name:
-                return parent_folder
-            for sub in (parent_folder.GetSubFolderList() or []):
-                if (sub.GetName() or "") == bin_name:
-                    return sub
-            root = mp.GetRootFolder()
-            if root:
-                for sub in (root.GetSubFolderList() or []):
-                    if (sub.GetName() or "") == bin_name:
-                        return sub
-                return mp.AddSubFolder(root, bin_name)
-        except Exception:
-            pass
         return None
 
     def _get_container_media_ids(self, container):
@@ -2527,15 +4480,15 @@ class ResolveBridge:
         if hasattr(container, "GetTrackCount"):
             v_tracks = int(container.GetTrackCount("video") or 0)
             for t_idx in range(1, v_tracks + 1):
-                if scope == "Track 1 Only" and t_idx != 1:
+                if scope in ("Track 1 Only", "Track 1 Saja") and t_idx != 1:
                     continue
                 for c in (container.GetItemListInTrack("video", t_idx) or []):
                     if src_uid and self.get_clip_uid(c) == src_uid:
                         continue
-                    if scope == "Same Camera Metadata":
+                    if scope in ("Same Camera Metadata", "Kamera Sama"):
                         if not src_cam or self.detect_clip_camera_hint(c) != src_cam:
                             continue
-                    elif scope == "Flagged Clips Only":
+                    elif scope in ("Flagged Clips Only", "Klip Ber-Flag"):
                         try:
                             if not (c.GetFlagList() or []):
                                 continue
@@ -2546,10 +4499,10 @@ class ResolveBridge:
             for c in self._get_native_album_items(container):
                 if src_uid and self.get_clip_uid(c) == src_uid:
                     continue
-                if scope == "Same Camera Metadata":
+                if scope in ("Same Camera Metadata", "Kamera Sama"):
                     if not src_cam or self.detect_clip_camera_hint(c) != src_cam:
                         continue
-                elif scope == "Flagged Clips Only":
+                elif scope in ("Flagged Clips Only", "Klip Ber-Flag"):
                     try:
                         if hasattr(c, "GetFlagList") and not (c.GetFlagList() or []):
                             continue
@@ -2570,12 +4523,12 @@ class ResolveBridge:
         return f"{hh:02d}:{mm:02d}:{ss:02d}:{ff:02d}"
 
     # --------------------------------------------------------------------------
-    # Dual Sync Engine: Photo Album vs Video Timeline vs Both (Solves Bug #1!)
+    # Selection-First Photo Album & Video Timeline Engine (ZERO Folder Generation!)
     # --------------------------------------------------------------------------
     def _try_create_or_update_native_photo_album(self, project, mp, album_name, photo_items):
         """
-        Try creating or updating a native Resolve 21.1+ PhotoAlbum object if the running Resolve build exposes it.
-        Returns (native_album_or_None, added_count, created_new).
+        Try creating or updating a native Resolve 21.1+ PhotoAlbum object if exposed.
+        Never creates any Media Pool folder!
         """
         if not self._has_native_photo_album_api(project, mp):
             return None, 0, False
@@ -2635,131 +4588,132 @@ class ResolveBridge:
 
         return alb, added_count, created_new
 
-    def _append_1frame_stills_to_strip(self, mp, photo_items):
+    def create_photo_album_from_imported(
+        self,
+        album_name="",
+        add_to_existing=False,
+        require_selection=False,
+        switch_page=True,
+    ):
         """
-        Appends still photos as 1-frame discrete items (instead of Resolve's default 5-second video duration!)
-        so Left/Right arrow navigation steps photo-by-photo like a true Photo Album filmstrip.
+        Create a genuine DaVinci Resolve `Photo Album` (`Sm2MpPhotoAlbumClip`, stacked-photos icon —
+        NEVER a `Timeline`!) or append selected imported photos to an existing Photo Album:
+          1. User imports photos into Media Pool
+          2. User selects photos in Media Pool (falls back to imported photos in current bin if none highlighted)
+          3. User inputs Photo Album name
+          4. Creates genuine Photo Album (or adds selected photos via `Add Photo(s) to Album`) with ZERO folders & ZERO timelines!
         """
-        clip_infos = [
-            {"mediaPoolItem": it, "startFrame": 0, "endFrame": 0}
-            for it in photo_items
-        ]
-        try:
-            res = mp.AppendToTimeline(clip_infos)
-            if res:
-                return True
-        except Exception:
-            pass
-        try:
-            return bool(mp.AppendToTimeline(photo_items))
-        except Exception:
-            return False
-
-    def _sync_photo_album_target(self, ctx, switch_page=True):
+        ctx = self.inspect_media_context()
         project = ctx["project"]
         mp = project.GetMediaPool() if project else None
         if not project or not mp:
             return False, "Project atau Media Pool DaVinci Resolve tidak ditemukan.", None
 
-        sel_photos = [it for it in ctx["selected_mp_items"] if self.is_still_photo_mp_item(it)]
-        photo_candidates = ctx["album_photo_items"] or sel_photos
-        if not photo_candidates:
-            # If user selected non-container clips explicitly, allow them if no pure stills detected
-            if ctx["selected_mp_items"]:
-                photo_candidates = ctx["selected_mp_items"]
-            else:
-                return (
-                    False,
-                    "Tidak ada foto (JPG/PNG/RAW/HEIC/TIF) di folder Media Pool aktif. Impor foto terlebih dahulu atau pilih mode 'Video Timeline'.",
-                    None,
-                )
-
-        folder_name = ctx["album_folder_name"] or "PhotoAlbum"
-        album_name = f"{self.ALBUM_PREFIX}{folder_name}"
-
-        # 1. Try native Resolve 21.1+ PhotoAlbum API first
-        cur_folder = mp.GetCurrentFolder()
-        native_alb, nat_added, nat_created = self._try_create_or_update_native_photo_album(
-            project, mp, album_name, photo_candidates
-        )
-
-        # 2. Ensure dedicated Photo Album Bin exists in Media Pool (visible on Resolve 21 Photo Page)
-        photo_bin = self._find_or_create_photo_bin(mp, cur_folder, album_name)
-        if cur_folder and photo_bin and photo_bin != cur_folder:
-            # Restore user's current folder selection after ensuring album bin exists
-            try:
-                mp.SetCurrentFolder(cur_folder)
-            except Exception:
-                pass
-
-        # 3. Also maintain 1-frame-per-photo Still Grading Strip so 12-Node Graph & ExportCurrentFrameAsStill
-        #    work deterministically across both Resolve 21.0 Beta and Resolve 21.1+
-        album_strip = self._find_timeline_by_name(project, album_name)
-        strip_created = False
-        strip_added = 0
-
-        if album_strip is None:
-            album_strip = mp.CreateEmptyTimeline(album_name)
-            if album_strip:
-                project.SetCurrentTimeline(album_strip)
-                if self._append_1frame_stills_to_strip(mp, photo_candidates):
-                    strip_created = True
-                    strip_added = len(photo_candidates)
-            if album_strip is None:
-                album_strip = mp.CreateTimelineFromClips(album_name, photo_candidates)
-                if album_strip:
-                    strip_created = True
-                    strip_added = len(photo_candidates)
+        # Step 1: Selection-first photo lookup
+        used_selection = False
+        if ctx["selected_photo_items"]:
+            photo_candidates = list(ctx["selected_photo_items"])
+            used_selection = True
+        elif ctx["selected_mp_items"] and not any(self.is_video_mp_item(x) for x in ctx["selected_mp_items"]):
+            photo_candidates = list(ctx["selected_mp_items"])
+            used_selection = True
+        elif not require_selection and ctx["album_photo_items"]:
+            photo_candidates = list(ctx["album_photo_items"])
+            used_selection = False
         else:
-            project.SetCurrentTimeline(album_strip)
-            existing_ids = self._get_timeline_media_ids(album_strip)
-            new_stills = [it for it in photo_candidates if self._get_mp_media_id(it) not in existing_ids]
-            if new_stills:
-                if self._append_1frame_stills_to_strip(mp, new_stills):
-                    strip_added = len(new_stills)
+            return (
+                False,
+                "Import beberapa foto ke Media Pool lalu pilih (select) foto yang ingin dibuatkan Photo Album.",
+                None,
+            )
 
-        if album_strip:
-            project.SetCurrentTimeline(album_strip)
-            if ctx["selected_mp_items"]:
-                sel_mid = self._get_mp_media_id(ctx["selected_mp_items"][0])
-                self._jump_timeline_to_media_id(project, album_strip, sel_mid)
+        # Step 2: Resolve exact Photo Album name
+        existing_albums = set(ctx.get("existing_album_names") or [])
+        clean_name = str(album_name or "").strip()
+        if not clean_name:
+            if add_to_existing and ctx["active_album_name"] in existing_albums:
+                clean_name = ctx["active_album_name"]
+            else:
+                clean_name = ctx["suggested_album_name"] or "Photo Album 1"
 
-        if native_alb is None and album_strip is None:
-            return False, "Gagal membuat Photo Album di project ini.", None
+        is_existing_target = bool(add_to_existing and clean_name in existing_albums)
 
-        # Page navigation: if native PhotoAlbum exists, open Photo Page; otherwise if on media/cut/edit, open Photo or Color appropriately
+        # Guard: prevent name collision with an existing Video Timeline of the same name
+        tl_names = self._get_all_sm2timeline_names(project)
+        if clean_name in tl_names and not is_existing_target:
+            return (
+                False,
+                f"Nama '{clean_name}' sudah dipakai oleh Video Timeline. Gunakan nama lain untuk Photo Album.",
+                None,
+            )
+
+        self._register_known_album_name(clean_name)
+
+        # Step 3A: Try Resolve 21.1.2+ native Python PhotoAlbum API if exposed
+        native_alb, nat_added, nat_created = self._try_create_or_update_native_photo_album(
+            project, mp, clean_name, photo_candidates
+        )
+        if native_alb is not None:
+            if switch_page and ctx["page"] not in ("photo", "color"):
+                try:
+                    self.resolve.OpenPage("photo")
+                except Exception:
+                    pass
+            _, _, active_clip = self.get_project_timeline_clip()
+            sel_count = len(photo_candidates)
+            if nat_created:
+                return True, f"Photo Album '{clean_name}' dibuat ({sel_count} foto).", active_clip
+            if nat_added > 0:
+                return True, f"+{nat_added} foto ditambahkan ke Photo Album '{clean_name}'.", active_clip
+            return True, f"Photo Album '{clean_name}' aktif.", active_clip
+
+        # Step 3B: Drive DaVinci Resolve 21's native Photo Album UI (`Create New Photo Album Using Selected Clips...`
+        #          / `Add Photo(s) to Album`) -> creates genuine `Sm2MpPhotoAlbumClip` (NEVER a Timeline!)
+        if platform.system() == "Windows":
+            ok_uia, msg_uia = create_or_append_photo_album_win_uia(
+                self.resolve,
+                project,
+                mp,
+                album_name=clean_name,
+                photo_items=photo_candidates,
+                is_existing_album=is_existing_target,
+                user_had_selection=used_selection,
+                album_checker_fn=lambda it: self.is_photo_album_mp_item(it, project=project, known_timeline_names=tl_names),
+            )
+        elif platform.system() == "Darwin":
+            ok_uia, msg_uia = create_photo_album_macos_applescript(clean_name)
+        else:
+            ok_uia, msg_uia = False, "Pembuatan Photo Album otomatis belum didukung di sistem operasi ini."
+
+        if not ok_uia:
+            return False, msg_uia, None
+
         if switch_page:
-            target_page = "photo" if native_alb is not None else ("color" if ctx["page"] not in ("photo", "color") else ctx["page"])
+            target_page = "color" if ctx["page"] == "color" else "photo"
             try:
-                if ctx["page"] != target_page:
+                if self.resolve.GetCurrentPage() != target_page:
                     self.resolve.OpenPage(target_page)
             except Exception:
                 pass
 
         _, _, active_clip = self.get_project_timeline_clip()
-        total_photos = len(photo_candidates)
-        added = max(nat_added, strip_added)
-        kind_label = "Native Photo Album" if native_alb is not None else "Photo Album (1-Frame Still Strip)"
+        return True, msg_uia, active_clip
 
-        if nat_created or strip_created:
-            msg = f"{kind_label} '{album_name}' dibuat ({total_photos} foto, output sRGB siap)."
-        elif added > 0:
-            msg = f"{kind_label} diperbarui: +{added} foto baru (total {total_photos} foto)."
-        else:
-            msg = f"{kind_label} '{album_name}' tersinkron ({total_photos} foto siap)."
-
-        return True, msg, active_clip
-
-    def _sync_video_timeline_target(self, ctx, switch_page=True):
+    def create_or_sync_video_timeline(self, timeline_name="", switch_page=True):
+        """Create or append selected/imported video clips to a Video Timeline (no folder created)."""
+        ctx = self.inspect_media_context()
         project = ctx["project"]
         mp = project.GetMediaPool() if project else None
         if not project or not mp:
             return False, "Project atau Media Pool DaVinci Resolve tidak ditemukan.", None
 
-        # Prefer selected clips, then video items, then all gradeable clips in folder
-        candidates = ctx["selected_mp_items"] or ctx["folder_video_items"] or ctx["album_all_gradeable"]
+        candidates = (
+            ctx["selected_video_items"]
+            or ctx["selected_mp_items"]
+            or ctx["folder_video_items"]
+            or ctx["album_all_gradeable"]
+        )
         if not candidates:
-            # If a timeline is already open with clips, just sync to current timeline clip
             if ctx["timeline"] and ctx["clip"]:
                 if switch_page and ctx["page"] != "color":
                     try:
@@ -2767,24 +4721,32 @@ class ResolveBridge:
                     except Exception:
                         pass
                 return True, f"Timeline '{ctx['timeline'].GetName()}' aktif pada klip '{ctx['clip_name']}'.", ctx["clip"]
-            return False, "Tidak ada klip media di folder Media Pool saat ini untuk dibuatkan Video Timeline.", None
+            return False, "Import lalu pilih klip video di Media Pool terlebih dahulu.", None
 
-        folder_name = ctx["album_folder_name"] or "Main"
-        tl_name = f"{self.TIMELINE_PREFIX}{folder_name}"
-        tl = self._find_timeline_by_name(project, tl_name)
+        clean_tl_name = str(timeline_name or "").strip()
+        if not clean_tl_name:
+            if ctx["timeline"] and not self._is_photo_album_container(ctx["timeline"], ctx["photo_album"], project=project):
+                try:
+                    clean_tl_name = ctx["timeline"].GetName() or ""
+                except Exception:
+                    clean_tl_name = ""
+            if not clean_tl_name:
+                base_folder = ctx["album_folder_name"] or "1"
+                clean_tl_name = "Timeline 1" if base_folder == "Master" else f"Timeline {base_folder}"
 
+        tl = self._find_timeline_by_name(project, clean_tl_name)
         created_new = False
         added_count = 0
 
         if tl is None:
-            tl = mp.CreateTimelineFromClips(tl_name, candidates)
+            tl = mp.CreateTimelineFromClips(clean_tl_name, candidates)
             if tl is None:
-                tl = mp.CreateEmptyTimeline(tl_name)
+                tl = mp.CreateEmptyTimeline(clean_tl_name)
                 if tl:
                     project.SetCurrentTimeline(tl)
                     mp.AppendToTimeline(candidates)
             if tl is None:
-                return False, "Gagal membuat Video Timeline dari klip Media Pool.", None
+                return False, f"Gagal membuat Video Timeline '{clean_tl_name}'.", None
             created_new = True
             added_count = len(candidates)
         else:
@@ -2810,42 +4772,33 @@ class ResolveBridge:
         total_clips = len(self._get_timeline_media_ids(tl))
 
         if created_new:
-            msg = f"Video Timeline '{tl_name}' dibuat ({added_count} klip)."
+            msg = f"Video Timeline '{clean_tl_name}' dibuat ({added_count} klip)."
         elif added_count > 0:
-            msg = f"Video Timeline diperbarui: +{added_count} klip baru (total {total_clips} klip)."
+            msg = f"+{added_count} klip ditambahkan ke Timeline '{clean_tl_name}' (total {total_clips} klip)."
         else:
-            msg = f"Video Timeline '{tl_name}' tersinkron ({total_clips} klip)."
+            msg = f"Video Timeline '{clean_tl_name}' aktif ({total_clips} klip)."
 
         return True, msg, active_clip
 
-    def sync_media_target(self, target_mode="photo_album", switch_page=True):
+    def sync_media_target(self, target_mode="photo_album", custom_name="", add_to_existing=False, switch_page=True):
         """
-        Explicit Dual Sync Dispatcher:
-        - 'photo_album'    : Generates/updates Photo Album (native PhotoAlbum + 1-Frame Still Strip)
-        - 'video_timeline' : Generates/updates Video Timeline (standard clip durations)
-        - 'both'           : Generates/updates both Photo Album (stills) and Video Timeline (clips)
+        Unified Media Target Dispatcher:
+        - 'photo_album'    : Creates Photo Album or adds selected photos to Photo Album (no folder created)
+        - 'video_timeline' : Creates or appends selected video clips to Video Timeline
         """
-        ctx = self.inspect_media_context()
-        if not ctx["project"]:
-            return False, "Tidak ada project DaVinci Resolve yang terbuka.", None
-
         mode = str(target_mode or "photo_album").lower()
         if mode == "video_timeline":
-            return self._sync_video_timeline_target(ctx, switch_page=switch_page)
-        if mode == "both":
-            ok_a, msg_a, clip_a = self._sync_photo_album_target(ctx, switch_page=False)
-            ctx2 = self.inspect_media_context()
-            ok_t, msg_t, clip_t = self._sync_video_timeline_target(ctx2, switch_page=switch_page)
-            if ok_a and ok_t:
-                return True, f"Album & Timeline siap: {msg_a} | {msg_t}", (clip_t or clip_a)
-            if ok_a:
-                return True, msg_a, clip_a
-            return ok_t, msg_t, clip_t
-        return self._sync_photo_album_target(ctx, switch_page=switch_page)
+            return self.create_or_sync_video_timeline(timeline_name=custom_name, switch_page=switch_page)
+        return self.create_photo_album_from_imported(
+            album_name=custom_name,
+            add_to_existing=add_to_existing,
+            require_selection=False,
+            switch_page=switch_page,
+        )
 
     def sync_active_photo_album(self, switch_to_color_page=True):
-        """Backward-compatible alias calling sync_media_target('photo_album')."""
-        return self.sync_media_target("photo_album", switch_page=switch_to_color_page)
+        """Backward-compatible alias calling create_photo_album_from_imported()."""
+        return self.create_photo_album_from_imported(switch_page=switch_to_color_page)
 
     def _jump_timeline_to_media_id(self, project, timeline, target_media_id):
         if not timeline or not target_media_id:
@@ -2868,7 +4821,7 @@ class ResolveBridge:
                 pass
 
     # --------------------------------------------------------------------------
-    # Clip Identifiers & Metadata Camera Hint
+    # Clip Identifiers & Auto Camera Profile Hint
     # --------------------------------------------------------------------------
     @staticmethod
     def get_clip_uid(clip):
@@ -2903,6 +4856,21 @@ class ResolveBridge:
             return " ".join(p for p in parts if p).strip()
         except Exception:
             return ""
+
+    def detect_recommended_camera_profile(self, clip):
+        """Suggest the best beginner-friendly Camera Profile label based on clip metadata or photo type."""
+        hint = self.detect_clip_camera_hint(clip)
+        if hint:
+            matched = resolve_camera_label(hint)
+            if matched != "Standar / Non-LOG (Rec.709)":
+                return matched
+        try:
+            mpi = clip.GetMediaPoolItem() if (clip and hasattr(clip, "GetMediaPoolItem")) else clip
+            if self.is_still_photo_mp_item(mpi):
+                return "Foto Kamera / HP (sRGB)"
+        except Exception:
+            pass
+        return "Standar / Non-LOG (Rec.709)"
 
     # --------------------------------------------------------------------------
     # Per-Clip State Storage
@@ -2946,6 +4914,13 @@ class ResolveBridge:
                         state["hsl"] = base_hsl
                     else:
                         state[k] = loaded[k]
+            state["camera_profile"] = resolve_camera_label(state.get("camera_profile"))
+        else:
+            # Smart initial defaults for a brand-new ungraded photo or clip
+            rec_cam = self.detect_recommended_camera_profile(clip)
+            state["camera_profile"] = rec_cam
+            if rec_cam == "Foto Kamera / HP (sRGB)":
+                state["template_id"] = "photo_album_srgb"
 
         live_lut = self.read_node_lut(clip, NODE_LUT)
         if live_lut:
@@ -2954,6 +4929,15 @@ class ResolveBridge:
                 matched = self.lut_catalog.find_by_resolve_lut_value(live_lut)
                 if matched:
                     state["lut_category"] = matched["category"]
+
+        # Detect if the clip already has CutFlow's 12 labeled nodes + OFX CST applied
+        if not state.get("cst_ofx_ready") and hasattr(clip, "GetNodeGraph"):
+            try:
+                graph = clip.GetNodeGraph()
+                if graph and self._graph_has_cutflow_cst_nodes(graph):
+                    state["cst_ofx_ready"] = True
+            except Exception:
+                pass
 
         return state
 
@@ -2977,98 +4961,76 @@ class ResolveBridge:
             pass
 
     # --------------------------------------------------------------------------
-    # Automatic 5-Template Master .drx Capture & Base 12-Node Application
+    # Native 12-Node .drx Builder + Real OFX CST In/Out + Node Labels
     # --------------------------------------------------------------------------
+    def ensure_default_master_drx_files(self):
+        """Ensure the 3 default Master .drx files exist on disk with labels & OFX CST."""
+        generated = []
+        for tmpl_label, tmpl_info in MASTER_TEMPLATES.items():
+            cam_default = (
+                "Foto Kamera / HP (sRGB)"
+                if tmpl_info["id"] == "photo_album_srgb"
+                else "Standar / Non-LOG (Rec.709)"
+            )
+            dst = os.path.join(MASTER_TEMPLATES_DIR, tmpl_info["file"])
+            try:
+                build_cutflow_12node_drx(dst, template_label=tmpl_label, camera_label=cam_default)
+                generated.append(dst)
+            except Exception:
+                pass
+        return generated
+
     def get_available_drx_templates(self):
         if not os.path.isdir(MASTER_TEMPLATES_DIR):
             return []
         return sorted(f for f in os.listdir(MASTER_TEMPLATES_DIR) if f.lower().endswith(".drx"))
 
-    def resolve_drx_path(self, template_label, camera_label):
-        cam_info = resolve_camera_info(camera_label)
-        cam_override = cam_info.get("drx_override", "")
-        if cam_override:
-            cam_path = os.path.join(MASTER_TEMPLATES_DIR, cam_override)
-            if os.path.exists(cam_path):
-                return cam_path
-
+    def build_dynamic_drx_for_profile(self, template_label, camera_label, state=None):
+        """
+        Generate a tailored 12-node .drx file configured with the exact ResolveFX
+        Color Space Transform (CST IN on Node 01 + CST OUT on Node 11) and all 12 Node Labels!
+        """
         tmpl_info = resolve_template_info(template_label)
-        exact_path = os.path.join(MASTER_TEMPLATES_DIR, tmpl_info["file"])
-        if os.path.exists(exact_path):
-            return exact_path
+        cam_canon = resolve_camera_label(camera_label)
+        cam_slug = sanitize_filename(cam_canon, 32)
+        fname = f"CutFlow_{tmpl_info['id']}__{cam_slug}.drx"
 
-        existing = self.get_available_drx_templates()
-        if existing:
-            return os.path.join(MASTER_TEMPLATES_DIR, existing[0])
-        return exact_path
-
-    def capture_12node_base_to_all_templates(self, project, timeline, clip):
-        if not project or not clip:
-            return False, "Buka klip aktif di Color Page terlebih dahulu."
-
-        graph = clip.GetNodeGraph() if hasattr(clip, "GetNodeGraph") else None
-        num_nodes = int(graph.GetNumNodes() or 0) if (graph and hasattr(graph, "GetNumNodes")) else 0
-        if num_nodes < TOTAL_PIPELINE_NODES:
-            missing = TOTAL_PIPELINE_NODES - num_nodes
-            return (
-                False,
-                f"Klip baru memiliki {num_nodes}/12 Node. Tekan Alt+S {missing}x di Color Page hingga 12 Node, lalu klik Simpan .drx lagi.",
-            )
-
-        tl = timeline if (timeline and hasattr(timeline, "GrabStill")) else project.GetCurrentTimeline()
-        if not tl or not hasattr(tl, "GrabStill"):
-            return False, "Buka klip di Timeline pada Color Page untuk menyimpan template .drx."
-
-        gallery = project.GetGallery()
-        if not gallery:
-            return False, "Gagal mengakses Gallery Resolve untuk mengekspor .drx."
-
-        album = gallery.GetCurrentStillAlbum()
-        if not album:
-            albums = gallery.GetGalleryStillAlbums() or []
-            album = albums[0] if albums else gallery.CreateGalleryStillAlbum()
-        if not album:
-            return False, "Tidak dapat membuka Still Album di Gallery."
-
-        os.makedirs(MASTER_TEMPLATES_DIR, exist_ok=True)
-        temp_prefix = "_cutflow_capture_tmp"
-        for old_tmp in glob.glob(os.path.join(MASTER_TEMPLATES_DIR, f"{temp_prefix}*")):
+        for target_dir in (MASTER_TEMPLATES_DIR, TEMP_DIR, tempfile.gettempdir()):
             try:
-                os.remove(old_tmp)
-            except OSError:
-                pass
-
-        still = tl.GrabStill()
-        if not still:
-            return False, "GrabStill() gagal. Pastikan viewer Color Page sedang aktif."
-
-        try:
-            ok = album.ExportStills([still], MASTER_TEMPLATES_DIR, temp_prefix, "drx")
-        finally:
-            try:
-                album.DeleteStills([still])
+                out_path = os.path.join(target_dir, fname)
+                build_cutflow_12node_drx(
+                    out_path,
+                    template_label=template_label,
+                    camera_label=cam_canon,
+                    state=state,
+                )
+                if os.path.isfile(out_path):
+                    return out_path
             except Exception:
-                pass
+                continue
+        return os.path.join(MASTER_TEMPLATES_DIR, tmpl_info["file"])
 
-        exported_drxs = sorted(glob.glob(os.path.join(MASTER_TEMPLATES_DIR, f"{temp_prefix}*.drx")))
-        if not ok or not exported_drxs:
-            return False, "ExportStills ke format .drx gagal dijalankan oleh Resolve."
-
-        seed_drx = exported_drxs[0]
-        for tmpl_info in MASTER_TEMPLATES.values():
-            dst = os.path.join(MASTER_TEMPLATES_DIR, tmpl_info["file"])
-            shutil.copy2(seed_drx, dst)
-
-        for tmp_f in glob.glob(os.path.join(MASTER_TEMPLATES_DIR, f"{temp_prefix}*")):
-            try:
-                os.remove(tmp_f)
-            except OSError:
-                pass
-
-        return (
-            True,
-            "5 Template 12-Node (.drx) tersimpan permanen. Klip/foto berikutnya cukup 1 klik tanpa Alt+S.",
-        )
+    @staticmethod
+    def apply_node_labels(clip):
+        """
+        Apply all 12 Node Labels via Graph.SetNodeLabel when supported (Resolve 21.1.2+),
+        complementing the F6 protobuf node labels embedded inside the .drx for Resolve 21.0.x.
+        """
+        if not clip or not hasattr(clip, "GetNodeGraph"):
+            return False
+        graph = clip.GetNodeGraph()
+        if not graph or not hasattr(graph, "SetNodeLabel"):
+            return False
+        num = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else TOTAL_PIPELINE_NODES
+        applied = False
+        for idx, lbl in NODE_LABELS.items():
+            if idx <= num:
+                try:
+                    if graph.SetNodeLabel(idx, lbl):
+                        applied = True
+                except Exception:
+                    pass
+        return applied
 
     def apply_or_initialize_12node_master(
         self,
@@ -3077,26 +5039,37 @@ class ResolveBridge:
         state,
         auto_sync_album=True,
         sync_target_mode="photo_album",
+        album_name="",
+        apply_template_fx_defaults=True,
     ):
+        """
+        1-Click 12-Node Setup:
+        - Builds and applies native 12-node .drx with real ResolveFX CST IN (Node 01),
+          CST OUT (Node 11), NR (Node 02), Halation (Node 07), Glow (Node 08), and all 12 Node Labels!
+        - Preserves and re-applies the user's current sliders & LUT non-destructively!
+        """
         ctx = self.inspect_media_context()
         project = ctx["project"]
-        timeline = ctx["timeline"]
         clip = ctx["clip"]
 
         if not project:
             return False, "ERROR", "Tidak ada project DaVinci Resolve yang aktif."
 
-        if (clip is None or ctx["mode"] == "PHOTO_ALBUM_PENDING") and auto_sync_album:
-            if ctx["album_photo_items"] or ctx["selected_mp_items"] or ctx["folder_video_items"]:
-                ok_s, _, synced_clip = self.sync_media_target(sync_target_mode, switch_page=True)
+        if clip is None and auto_sync_album:
+            if ctx["selected_photo_items"] or ctx["album_photo_items"] or ctx["selected_mp_items"] or ctx["folder_video_items"]:
+                ok_s, _, synced_clip = self.sync_media_target(
+                    sync_target_mode,
+                    custom_name=album_name,
+                    switch_page=True,
+                )
                 if ok_s and synced_clip:
-                    _, timeline, clip = self.get_project_timeline_clip()
+                    _, _, clip = self.get_project_timeline_clip()
 
         if not clip:
             return (
                 False,
                 "ERROR",
-                "Belum ada klip/foto aktif. Pilih mode Sync di atas lalu klik Sync.",
+                "Belum ada foto/klip aktif. Buat/buka Photo Album atau Timeline terlebih dahulu.",
             )
 
         graph = clip.GetNodeGraph() if hasattr(clip, "GetNodeGraph") else None
@@ -3107,46 +5080,54 @@ class ResolveBridge:
             except Exception:
                 graph = None
         if not graph:
-            return False, "ERROR", "NodeGraph belum terbaca. Buka klip di Color Page."
+            return False, "ERROR", "NodeGraph belum terbaca. Buka foto/klip di Color Page."
 
-        self.ensure_system_luts_ready(project, force_refresh=True)
+        tmpl_canon = resolve_template_label(template_label)
+        cam_canon = resolve_camera_label(camera_label)
+        tmpl_info = resolve_template_info(tmpl_canon)
 
-        num_nodes = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else 0
-        drx_path = self.resolve_drx_path(template_label, camera_label)
+        state["template_id"] = tmpl_info["id"]
+        state["camera_profile"] = cam_canon
+        if apply_template_fx_defaults:
+            for k, val in tmpl_info["fx_defaults"].items():
+                state[k] = val
 
-        if os.path.exists(drx_path):
-            if not graph.ApplyGradeFromDRX(drx_path, 0):
-                return False, "ERROR", f"Gagal menerapkan template {os.path.basename(drx_path)}."
-            graph = clip.GetNodeGraph()
-            num_nodes = int(graph.GetNumNodes() or 12)
-        elif num_nodes < TOTAL_PIPELINE_NODES:
-            missing = TOTAL_PIPELINE_NODES - num_nodes
+        drx_path = self.build_dynamic_drx_for_profile(tmpl_canon, cam_canon, state=state)
+        applied_drx = False
+        if os.path.isfile(drx_path) and hasattr(graph, "ApplyGradeFromDRX"):
+            try:
+                applied_drx = bool(graph.ApplyGradeFromDRX(drx_path, 0))
+            except Exception:
+                applied_drx = False
+
+        if not applied_drx:
             return (
                 False,
-                "WARNING",
-                f"Setup awal 1x: Klip baru {num_nodes}/12 Node. Tekan Alt+S {missing}x di Color Page, lalu klik Terapkan 12-Node lagi.",
+                "ERROR",
+                f"Gagal menerapkan struktur 12-Node ({os.path.basename(drx_path)}) ke klip aktif.",
             )
 
-        tmpl_info = resolve_template_info(template_label)
-        state["template_id"] = tmpl_info["id"]
-        state["camera_profile"] = camera_label
-        for k, val in tmpl_info["fx_defaults"].items():
-            state[k] = val
-
-        self.apply_all_unlocked_nodes(clip, state, template_label=template_label, camera_label=camera_label, project=project)
+        state["cst_ofx_ready"] = True
+        self.apply_node_labels(clip)
+        self.apply_all_unlocked_nodes(
+            clip,
+            state,
+            template_label=tmpl_canon,
+            camera_label=cam_canon,
+            project=project,
+        )
         self.save_clip_state(clip, state)
 
-        auto_saved_note = ""
-        tl_for_grab = timeline if (timeline and hasattr(timeline, "GrabStill")) else project.GetCurrentTimeline()
-        if not self.get_available_drx_templates() and tl_for_grab and num_nodes >= TOTAL_PIPELINE_NODES:
-            ok_cap, _ = self.capture_12node_base_to_all_templates(project, tl_for_grab, clip)
-            if ok_cap:
-                auto_saved_note = " (5 file .drx otomatis disimpan)"
+        clip_title = "Klip"
+        try:
+            clip_title = clip.GetName() or "Klip"
+        except Exception:
+            pass
 
         return (
             True,
             "SUCCESS",
-            f"12-Node '{tmpl_info['id']}' aktif pada '{clip.GetName()}'.{auto_saved_note}",
+            f"12-Node berlabel + CST ({cam_canon} -> {tmpl_canon}) aktif pada '{clip_title}'.",
         )
 
     # --------------------------------------------------------------------------
@@ -3161,6 +5142,25 @@ class ResolveBridge:
             for t in tools:
                 tl = str(t).lower()
                 if any(k in tl for k in ("transform", "cst", "dctl", "halation", "glow", "noise", "ofx", "resolvefx")):
+                    return True
+        except Exception:
+            pass
+        return False
+
+    @classmethod
+    def _graph_has_cutflow_cst_nodes(cls, graph):
+        if not graph:
+            return False
+        try:
+            num = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else 0
+            if num < TOTAL_PIPELINE_NODES:
+                return False
+            if cls._node_has_ofx_or_dctl(graph, NODE_CST_IN) and cls._node_has_ofx_or_dctl(graph, NODE_CST_OUT):
+                return True
+            if hasattr(graph, "GetNodeLabel"):
+                lbl1 = str(graph.GetNodeLabel(NODE_CST_IN) or "").strip().upper()
+                lbl11 = str(graph.GetNodeLabel(NODE_CST_OUT) or "").strip().upper()
+                if "CST" in lbl1 and "CST" in lbl11:
                     return True
         except Exception:
             pass
@@ -3228,7 +5228,12 @@ class ResolveBridge:
             pass
         return ""
 
-    def apply_node01_and_11_cst(self, clip, template_label, camera_label, project=None):
+    def apply_node01_and_11_cst(self, clip, template_label, camera_label, state=None, project=None):
+        """
+        Ensure Node 01 (CST IN) and Node 11 (CST OUT) are active.
+        When real ResolveFX Color Space Transform is installed via CutFlow's native .drx
+        (`cst_ofx_ready=True`), never attach a `.cube` LUT on Node 01/11 (prevents double CST!).
+        """
         if not clip or not hasattr(clip, "GetNodeGraph"):
             return
         graph = clip.GetNodeGraph()
@@ -3238,8 +5243,22 @@ class ResolveBridge:
         if num_nodes < NODE_CST_OUT:
             return
 
-        self.ensure_system_luts_ready(project)
+        has_native_ofx_cst = (
+            bool(state and state.get("cst_ofx_ready"))
+            or self._graph_has_cutflow_cst_nodes(graph)
+        )
+        if has_native_ofx_cst:
+            for idx in (NODE_CST_IN, NODE_CST_OUT):
+                try:
+                    graph.SetNodeEnabled(idx, True)
+                except Exception:
+                    pass
+                if self.read_node_lut(clip, idx):
+                    self._set_graph_lut(clip, idx, "")
+            return
 
+        # Fallback only for legacy non-DRX manual node graphs lacking OFX CST
+        self.ensure_system_luts_ready(project)
         cam_cfg = resolve_camera_info(camera_label)
         tmpl_cfg = resolve_template_info(template_label)
 
@@ -3337,12 +5356,15 @@ class ResolveBridge:
             "Saturation": f"{cdl_sat:.5f}",
         }))
 
-    def apply_node07_08_postfx_fallbacks(self, clip, project=None):
+    def apply_node07_08_postfx_fallbacks(self, clip, state=None, project=None):
         if not clip or not hasattr(clip, "GetNodeGraph"):
             return
         graph = clip.GetNodeGraph()
         if not graph:
             return
+        if (state and state.get("cst_ofx_ready")) or self._graph_has_cutflow_cst_nodes(graph):
+            return
+
         num_nodes = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else 0
         self.ensure_system_luts_ready(project)
 
@@ -3386,7 +5408,6 @@ class ResolveBridge:
     def apply_node10_tone_live_cdl(self, clip, state):
         if not clip or state.get("lock_tone") or not hasattr(clip, "SetCDL"):
             return False
-        # Clear any previously baked precision LUT on N10 so CDL doesn't stack on top of a baked LUT
         if self.read_node_lut(clip, NODE_TONE):
             self._set_graph_lut(clip, NODE_TONE, "")
 
@@ -3450,7 +5471,7 @@ class ResolveBridge:
             try:
                 os.makedirs(candidate, exist_ok=True)
                 probe = os.path.join(candidate, ".wtest")
-                with open(probe, "w") as f:
+                with open(probe, "w", encoding="utf-8") as f:
                     f.write("1")
                 os.remove(probe)
                 return candidate
@@ -3466,6 +5487,7 @@ class ResolveBridge:
             return
         num_nodes = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else 12
         toggle_map = {
+            NODE_CST_IN: True,
             NODE_NR: bool(state.get("nr_on", False)),
             NODE_WB: True,
             NODE_EXPOSURE: True,
@@ -3475,6 +5497,7 @@ class ResolveBridge:
             NODE_GLOW: bool(state.get("glow_on", False)),
             NODE_HSL: bool(state.get("hsl_on", True)),
             NODE_TONE: bool(state.get("tone_on", True)),
+            NODE_CST_OUT: True,
             NODE_LUT: bool(state.get("lut_on", True)),
         }
         for idx, enabled in toggle_map.items():
@@ -3484,13 +5507,46 @@ class ResolveBridge:
                 except Exception:
                     pass
 
+    def set_before_after_bypass(self, clip, state, bypass_grade=False):
+        """
+        Pocket Grade-style Before / After live toggle:
+        - `bypass_grade=True` (BEFORE): Disables grading nodes N02..N10 & N12 while keeping
+          N01 (CST IN) and N11 (CST OUT) active so LOG/Camera footage stays properly normalized!
+        - `bypass_grade=False` (AFTER): Restores all grading nodes according to `state`.
+        """
+        if not clip or not hasattr(clip, "GetNodeGraph"):
+            return False
+        graph = clip.GetNodeGraph()
+        if not graph:
+            return False
+        num_nodes = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else 0
+        if num_nodes <= 0:
+            return False
+
+        if not bypass_grade:
+            self.apply_node_toggles(clip, state)
+            return True
+
+        if num_nodes >= NODE_CST_OUT:
+            for idx in range(1, num_nodes + 1):
+                keep_on = idx in (NODE_CST_IN, NODE_CST_OUT)
+                try:
+                    graph.SetNodeEnabled(idx, keep_on)
+                except Exception:
+                    pass
+        else:
+            for idx in range(1, num_nodes + 1):
+                try:
+                    graph.SetNodeEnabled(idx, False)
+                except Exception:
+                    pass
+        return True
+
     def apply_node12_lut(self, clip, lut_path_or_rel, state=None, project=None):
         if not clip:
             return False
         if state and state.get("lock_lut"):
             return False
-        if project:
-            self.ensure_system_luts_ready(project)
 
         ok = self._set_graph_lut(clip, NODE_LUT, lut_path_or_rel)
         if not ok and project:
@@ -3525,8 +5581,8 @@ class ResolveBridge:
         if not clip:
             return
         if template_label and camera_label:
-            self.apply_node01_and_11_cst(clip, template_label, camera_label, project=project)
-        self.apply_node07_08_postfx_fallbacks(clip, project=project)
+            self.apply_node01_and_11_cst(clip, template_label, camera_label, state=state, project=project)
+        self.apply_node07_08_postfx_fallbacks(clip, state=state, project=project)
         self.apply_node03_wb(clip, state)
         self.apply_node04_exposure(clip, state)
         self.apply_node05_contrast(clip, state)
@@ -3540,48 +5596,44 @@ class ResolveBridge:
         if not state.get("lock_lut"):
             if state.get("lut_rel_path"):
                 self.apply_node12_lut(clip, state["lut_rel_path"], state, project=project)
-            elif not state.get("lut_on", True):
-                pass
 
     def inspect_12node_diagnostics(self, clip):
         if not clip:
-            return ["(Belum ada klip/foto aktif untuk diinspeksi)"]
+            return ["(Belum ada foto/klip aktif untuk dicek)"]
         graph = clip.GetNodeGraph() if hasattr(clip, "GetNodeGraph") else None
         if not graph:
             return ["(NodeGraph tidak tersedia - buka Color Page)"]
         num = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else 0
-        lines = [f"Active Node Count: {num} / {TOTAL_PIPELINE_NODES}"]
+        lines = [f"Jumlah Node Aktif: {num} / {TOTAL_PIPELINE_NODES}"]
         for idx in range(1, min(num, TOTAL_PIPELINE_NODES) + 1):
-            role = NODE_LABELS.get(idx, f"Node {idx}")
-            tools = []
-            try:
-                if hasattr(graph, "GetToolsInNode"):
-                    tools = graph.GetToolsInNode(idx) or []
-            except Exception:
-                pass
+            live_lbl = ""
+            if hasattr(graph, "GetNodeLabel"):
+                try:
+                    live_lbl = str(graph.GetNodeLabel(idx) or "").strip()
+                except Exception:
+                    live_lbl = ""
+            role = live_lbl or NODE_LABELS.get(idx, f"Node {idx}")
+            hint = NODE_PARAM_HINTS.get(idx, "")
             lut = self.read_node_lut(clip, idx)
-            lut_short = os.path.basename(lut) if lut else "-"
-            tools_str = ", ".join(tools) if tools else "CDL/Base"
-            lines.append(f"N{idx:02d} [{role:<15}] {tools_str:<16} | LUT: {lut_short}")
+            lut_note = f" | LUT: {os.path.basename(lut)}" if lut else ""
+            lines.append(f"#{idx:02d} [{role}] -> {hint}{lut_note}")
         if num < TOTAL_PIPELINE_NODES:
-            lines.append(f"! Kurang {TOTAL_PIPELINE_NODES - num} node menuju struktur 12-Node.")
+            lines.append(f"! Klik 'Pasang 12-Node + CST' di Tab 1 untuk melengkapi {TOTAL_PIPELINE_NODES} Node.")
         return lines
 
     # --------------------------------------------------------------------------
-    # True Clean Base Still Capture & Permanent LUT Save (Fixes Copy Preset Bug #2!)
+    # True Clean Base Still Capture & CutFlow_xxxxxx.cube Permanent LUT Save
     # --------------------------------------------------------------------------
     def export_clean_source_still(self, project, clip, out_png_path):
         """
-        Captures the TRUE ungraded camera-normalized base image by temporarily bypassing ALL
-        grading nodes N02..N10 and N12 (leaving ONLY N01 CST_IN and N11 CST_OUT active!).
-        Prevents Copy Preset from ever double-applying previous WB, Exposure, Contrast, Tone, or LUTs!
+        Captures the TRUE ungraded camera-normalized base image by temporarily bypassing
+        grading nodes N02..N10 and N12 (leaving ONLY N01 CST IN and N11 CST OUT active!).
         """
         if not project or not clip:
             return False
         graph = clip.GetNodeGraph() if hasattr(clip, "GetNodeGraph") else None
         state = self.load_clip_state(clip)
 
-        # Map expected restore states for every grading node
         restore_states = {
             NODE_NR: bool(state.get("nr_on", False)),
             NODE_WB: True,
@@ -3598,7 +5650,6 @@ class ResolveBridge:
         num = int(graph.GetNumNodes() or 0) if (graph and hasattr(graph, "GetNumNodes")) else 0
         if graph and num > 0:
             if num >= NODE_CST_OUT:
-                # Keep N01 (CST_IN) and N11 (CST_OUT) enabled; disable N02..N10 and N12..num
                 for idx in range(1, num + 1):
                     if idx in (NODE_CST_IN, NODE_CST_OUT):
                         continue
@@ -3607,7 +5658,6 @@ class ResolveBridge:
                     except Exception:
                         pass
             else:
-                # Non-12-node clip: temporarily bypass all existing nodes for raw base capture
                 for idx in range(1, num + 1):
                     try:
                         graph.SetNodeEnabled(idx, False)
@@ -3641,29 +5691,58 @@ class ResolveBridge:
         return os.path.exists(out_png_path)
 
     def save_permanent_lut(self, project, src_cube_path, custom_name):
+        """
+        Save a .cube LUT permanently using the standardized `CutFlow_xxxxxx.cube` template,
+        updating its `TITLE "CutFlow_xxxxxx"` header and refreshing Resolve + LutCatalog!
+        """
         if not src_cube_path or not os.path.exists(src_cube_path):
-            return False, "Jalankan Copy Preset dengan mode Residual .cube terlebih dahulu."
-        clean = sanitize_filename(custom_name, 56)
-        if not clean.lower().endswith(".cube"):
-            clean += ".cube"
+            return False, "Pasang LUT atau jalankan Copy Warna Referensi terlebih dahulu."
+
+        cutflow_fname = format_cutflow_lut_filename(custom_name or "Custom")
+        cutflow_stem = os.path.splitext(cutflow_fname)[0]
+
+        try:
+            with open(src_cube_path, "r", encoding="utf-8", errors="ignore") as f:
+                raw_lines = f.readlines()
+        except Exception as exc:
+            return False, f"Gagal membaca file LUT sumber: {exc}"
+
+        out_lines = []
+        replaced_title = False
+        for line in raw_lines:
+            if not replaced_title and line.strip().upper().startswith("TITLE"):
+                out_lines.append(f'TITLE "{cutflow_stem}"\n')
+                replaced_title = True
+            else:
+                out_lines.append(line)
+        if not replaced_title:
+            out_lines.insert(0, f'TITLE "{cutflow_stem}"\n')
 
         target_dir = INSTALLED_CUTFLOW_COPY_DIR
+        dest = os.path.join(target_dir, cutflow_fname)
         try:
             os.makedirs(target_dir, exist_ok=True)
-            dest = os.path.join(target_dir, clean)
-            shutil.copy2(src_cube_path, dest)
-        except PermissionError:
+            with open(dest, "w", encoding="utf-8", newline="\n") as f:
+                f.writelines(out_lines)
+        except OSError:
             target_dir = USER_CUSTOM_LUTS_DIR
             os.makedirs(target_dir, exist_ok=True)
-            dest = os.path.join(target_dir, clean)
-            shutil.copy2(src_cube_path, dest)
+            dest = os.path.join(target_dir, cutflow_fname)
+            with open(dest, "w", encoding="utf-8", newline="\n") as f:
+                f.writelines(out_lines)
 
         if project:
             try:
                 project.RefreshLUTList()
             except Exception:
                 pass
-        return True, f"LUT disimpan ke: {dest}"
+        if self.lut_catalog:
+            try:
+                self.lut_catalog.refresh()
+            except Exception:
+                pass
+
+        return True, f"LUT tersimpan sebagai '{cutflow_fname}' ({target_dir})."
 
     # --------------------------------------------------------------------------
     # Global 60fps Performance Mode & Selective Sync (Timeline + Photo Album!)
@@ -3691,7 +5770,7 @@ class ResolveBridge:
                 st = self.load_clip_state(c)
                 for n_idx, key, fallback in (
                     (NODE_NR, "nr_on", False),
-                    (NODE_HALATION, "halation_on", True),
+                    (NODE_HALATION, "halation_on", False),
                     (NODE_GLOW, "glow_on", False),
                 ):
                     if n_idx <= num:
@@ -3725,7 +5804,7 @@ class ResolveBridge:
 
         src_uid = self.get_clip_uid(source_clip)
         src_cam = self.detect_clip_camera_hint(source_clip)
-        drx_path = self.resolve_drx_path(template_label, camera_label)
+        drx_path = self.build_dynamic_drx_for_profile(template_label, camera_label, state=source_state)
 
         targets = self._iter_container_gradeable_items(
             container, scope=scope, src_uid=src_uid, src_cam=src_cam
@@ -3733,15 +5812,19 @@ class ResolveBridge:
 
         synced_count = 0
         for dst in targets:
-            graph = dst.GetNodeGraph() if hasattr(dst, "GetNodeGraph") else None
-            if sync_master and graph and os.path.exists(drx_path):
-                num = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else 0
-                if num < TOTAL_PIPELINE_NODES:
-                    graph.ApplyGradeFromDRX(drx_path, 0)
-                self.apply_node01_and_11_cst(dst, template_label, camera_label, project=project)
-                self.apply_node07_08_postfx_fallbacks(dst, project=project)
-
             dst_state = self.load_clip_state(dst)
+            graph = dst.GetNodeGraph() if hasattr(dst, "GetNodeGraph") else None
+            if sync_master and graph and os.path.isfile(drx_path):
+                num = int(graph.GetNumNodes() or 0) if hasattr(graph, "GetNumNodes") else 0
+                if num < TOTAL_PIPELINE_NODES or not dst_state.get("cst_ofx_ready"):
+                    if hasattr(graph, "ApplyGradeFromDRX") and graph.ApplyGradeFromDRX(drx_path, 0):
+                        dst_state["cst_ofx_ready"] = True
+                        dst_state["template_id"] = source_state.get("template_id", "full_postprod")
+                        dst_state["camera_profile"] = source_state.get("camera_profile", camera_label)
+                        self.apply_node_labels(dst)
+                self.apply_node01_and_11_cst(dst, template_label, camera_label, state=dst_state, project=project)
+                self.apply_node07_08_postfx_fallbacks(dst, state=dst_state, project=project)
+
             if sync_wb and not dst_state.get("lock_wb"):
                 dst_state["temp"] = source_state["temp"]
                 dst_state["tint"] = source_state["tint"]
@@ -3787,19 +5870,24 @@ class ResolveBridge:
 # ==============================================================================
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.2.0 - Compact Darkroom Console UI (Fusion UIManager)
+CutFlow Studio v1.3.1 - Beginner-Friendly Darkroom Console UI (Fusion UIManager)
 
-Design Direction (see DESIGN.md):
-- Reading: compact floating color-grading utility console for DaVinci Resolve 21 Studio
-  colorists and photographers, neutral darkroom instrument style, dial ENERGY 1 / RHYTHM 2 / MOTION 1.
-- Footprint: default 395 x 435 px (minimum 360 x 405 px), zero vertical clipping, zero scroll walls.
-- Palette: neutral darkroom charcoal (#16171A / #202227 / #262930) to prevent chromatic eye bias,
-  paired with 1 deliberate Tungsten Amber focal accent (#F5A524, ink #141517, 8.95:1 WCAG AAA).
-- Every text pair >= 6.71:1 contrast; every control border >= 3.44:1 non-text contrast.
+Upgrades in v1.3.1:
+- Explicit native DaVinci Resolve choice: `Photo Album` (creates genuine `Sm2MpPhotoAlbumClip`
+  with stacked-photos icon via Resolve's native Photo Album workflow, NEVER a Timeline!) vs
+  `Timeline` (creates standard DaVinci Resolve Timeline).
+- Pocket Grade & CopyCat-inspired workflow: 1-click `Pasang 12-Node + CST` (real ResolveFX CST IN &
+  CST OUT + all 12 Node Labels), live Camera/Output CST switching, `Before / After` compare toggle,
+  and 1-click `Restore` after Copy Preset.
+- Radically simplified Tab 4 (`LUT`) with `CutFlow_xxxxxx` naming, live LUT selection, and 1-click
+  `Simpan LUT` (`CutFlow_xxxxxx.cube`) for any manual or CopyCat grade.
+- Simplified beginner-friendly menus & auto-live application across all tabs (no manual `Alt+S` or
+  mandatory `Bake` clicks required).
 """
 
 import os
 import sys
+import copy
 import json
 # [Bundled internal import omitted]
 # [Bundled internal import omitted]
@@ -3808,7 +5896,7 @@ import json
 
 
 # ==============================================================================
-# MEASURED DARKROOM QSS TOKENS (SEE DESIGN.MD FOR WCAG 2.2 RATIOS)
+# MEASURED DARKROOM QSS TOKENS (WCAG 2.2 AA/AAA VERIFIED - SEE DESIGN.MD)
 # ==============================================================================
 WINDOW_QSS = """
 QWidget {
@@ -3824,7 +5912,7 @@ QTabBar::tab {
     border-bottom: none;
     border-top-left-radius: 4px;
     border-top-right-radius: 4px;
-    padding: 5px 9px;
+    padding: 5px 10px;
     margin-right: 2px;
     font-weight: 600;
 }
@@ -3886,7 +5974,6 @@ QCheckBox:focus {
 }
 """
 
-# 1 Deliberate Focal Accent per view (8.95:1 contrast, #141517 on #F5A524)
 BTN_ACCENT_QSS = (
     "QPushButton { background-color: #F5A524; color: #141517; border: 1px solid #F5A524; "
     "border-radius: 4px; padding: 4px 10px; font-weight: bold; } "
@@ -3896,7 +5983,6 @@ BTN_ACCENT_QSS = (
     "QPushButton:disabled { background-color: #1A1C20; color: #9AA3B2; border-color: #4B5260; }"
 )
 
-# Unified Neutral Control Surface (13.23:1 text contrast, 3.44:1 border contrast)
 BTN_SURFACE_QSS = (
     "QPushButton { background-color: #262930; color: #F3F4F6; border: 1px solid #656D7C; "
     "border-radius: 4px; padding: 4px 8px; font-weight: 600; } "
@@ -3906,7 +5992,6 @@ BTN_SURFACE_QSS = (
     "QPushButton:disabled { background-color: #1A1C20; color: #9AA3B2; border-color: #4B5260; }"
 )
 
-# Active Toggle State (for 60fps Bypass Mode when engaged)
 BTN_ACTIVE_TOGGLE_QSS = (
     "QPushButton { background-color: #29200E; color: #FDE68A; border: 1.5px solid #F5A524; "
     "border-radius: 4px; padding: 4px 8px; font-weight: bold; } "
@@ -3922,8 +6007,9 @@ BTN_MINI_RESET_QSS = (
 )
 
 DIVIDER_QSS = "background-color: #2E323B; min-height: 1px; max-height: 1px;"
-SECTION_LBL_QSS = "color: #B8BEC9; font-size: 11px; font-weight: bold;"
+SECTION_LBL_QSS = "color: #F3F4F6; font-size: 11px; font-weight: bold;"
 SECONDARY_LBL_QSS = "color: #B8BEC9; font-size: 11px;"
+HINT_LBL_QSS = "color: #9AA3B2; font-size: 10px;"
 
 PILL_STYLES = {
     "READY": "background-color: #11261E; color: #6EE7B7; border: 1px solid #10B981; border-radius: 3px; padding: 1px 6px; font-weight: bold; font-size: 10px;",
@@ -3940,14 +6026,14 @@ ALERT_STYLES = {
 
 ALERT_PREFIX = {
     "INFO": "INFO:",
-    "SUCCESS": "OK:",
-    "WARNING": "CEK:",
-    "ERROR": "GAGAL:",
+    "SUCCESS": "SIAP:",
+    "WARNING": "TIPS:",
+    "ERROR": "CEK:",
 }
 
 
 class CutFlowPanelApp:
-    """CutFlow Studio v1.2.0 Compact Darkroom Console Controller."""
+    """CutFlow Studio v1.3.1 Beginner-Friendly Darkroom Console Controller."""
 
     def __init__(self, resolve_obj, fusion_obj, bmd_obj):
         ensure_runtime_dirs()
@@ -3959,15 +6045,20 @@ class CutFlowPanelApp:
 
         self.catalog = LutCatalog()
         self.bridge = ResolveBridge(resolve_obj, lut_catalog=self.catalog)
+        self.bridge.ensure_default_master_drx_files()
 
         self.state = make_default_clip_state()
         self._active_clip_uid = "no_clip"
         self.selected_ref_path = ""
         self.last_residual_lut = ""
+        self._pre_copy_backups = {}
         self._top_lut_matches = []
+        self._cat_keys = []
         self._current_cat_luts = []
         self._perf_60fps_active = False
+        self._before_preview_active = False
         self._user_picked_sync_mode = False
+        self._user_typed_album_name = False
         self._updating_ui = False
 
         self.dlg = self._build_window()
@@ -3977,10 +6068,16 @@ class CutFlowPanelApp:
         self.refresh_target_context(initial=True)
 
     # --------------------------------------------------------------------------
-    # Compact Reusable Control Builders (Fits >= 360px Width Cleanly)
+    # Reusable Compact UI Builders
     # --------------------------------------------------------------------------
     def _divider(self):
-        return self.ui.Label({"Text": "", "StyleSheet": DIVIDER_QSS, "MinimumSize": [0, 1], "MaximumSize": [16777215, 1], "Weight": 0})
+        return self.ui.Label({
+            "Text": "",
+            "StyleSheet": DIVIDER_QSS,
+            "MinimumSize": [0, 1],
+            "MaximumSize": [16777215, 1],
+            "Weight": 0,
+        })
 
     def _param_row(self, key, label, slider_id, edit_id, reset_id, tooltip=""):
         spec = PARAM_SPECS[key]
@@ -3989,14 +6086,13 @@ class CutFlowPanelApp:
         s_max = int(round(spec["max"] * scale))
         s_def = int(round(spec["default"] * scale))
         txt_def = spec["fmt"].format(spec["default"])
-
         tip = tooltip or f"{label} ({spec['min']} s/d {spec['max']}, netral {txt_def})"
 
         return self.ui.HGroup({"Weight": 0, "Spacing": 4}, [
             self.ui.Label({
                 "Text": label,
-                "MinimumSize": [68, 22],
-                "MaximumSize": [68, 22],
+                "MinimumSize": [78, 22],
+                "MaximumSize": [78, 22],
                 "StyleSheet": SECONDARY_LBL_QSS,
                 "ToolTip": tip,
                 "Weight": 0,
@@ -4013,10 +6109,10 @@ class CutFlowPanelApp:
             self.ui.LineEdit({
                 "ID": edit_id,
                 "Text": txt_def,
-                "MinimumSize": [54, 22],
-                "MaximumSize": [54, 22],
+                "MinimumSize": [52, 22],
+                "MaximumSize": [52, 22],
                 "Alignment": {"AlignRight": True},
-                "ToolTip": f"Ketik angka manual lalu tekan Enter ({tip})",
+                "ToolTip": f"Ketik angka lalu tekan Enter ({tip})",
                 "Weight": 0,
             }),
             self.ui.Button({
@@ -4025,7 +6121,7 @@ class CutFlowPanelApp:
                 "MinimumSize": [22, 22],
                 "MaximumSize": [22, 22],
                 "StyleSheet": BTN_MINI_RESET_QSS,
-                "ToolTip": f"Reset {label} ke {txt_def}",
+                "ToolTip": f"Kembalikan {label} ke {txt_def}",
                 "Weight": 0,
             }),
         ])
@@ -4036,407 +6132,507 @@ class CutFlowPanelApp:
             {
                 "ID": "CutFlowWin",
                 "WindowTitle": f"{PLUGIN_NAME} v{PLUGIN_VERSION}",
-                "Geometry": [100, 70, 395, 435],
-                "MinimumSize": [360, 405],
+                "Geometry": [100, 70, 405, 455],
+                "MinimumSize": [368, 420],
                 "StyleSheet": WINDOW_QSS,
             },
             [
                 ui.VGroup({"Spacing": 5}, [
                     # ==========================================================
-                    # COMPACT 2-ROW INSTRUMENT HEADER (TARGET + DUAL SYNC BAR)
+                    # HEADER ROW 1: ACTIVE CLIP/PHOTO + BEFORE/AFTER COMPARE
                     # ==========================================================
                     ui.HGroup({"Weight": 0, "Spacing": 5}, [
                         ui.Label({
                             "ID": "LblActiveTarget",
-                            "Text": "Target: Belum ada media aktif",
+                            "Text": "Target: Pilih foto/klip di Media Pool",
                             "StyleSheet": "color: #F3F4F6; font-weight: bold; font-size: 11px;",
                             "Weight": 1,
                         }),
                         ui.Label({
-                            "ID": "BadgeMode",
-                            "Text": "IDLE",
-                            "StyleSheet": PILL_STYLES["IDLE"],
+                            "ID": "BadgeNodes",
+                            "Text": "0/12 Node",
+                            "StyleSheet": PILL_STYLES["WARN"],
+                            "ToolTip": "Status 12-Node CutFlow (CST IN + Grading + CST OUT + LUT).",
                             "Weight": 0,
                         }),
-                        ui.Label({
-                            "ID": "BadgeNodes",
-                            "Text": "0/12N",
-                            "StyleSheet": PILL_STYLES["WARN"],
+                        ui.Button({
+                            "ID": "BtnBeforeAfter",
+                            "Text": "Before/After",
+                            "MinimumSize": [82, 24],
+                            "StyleSheet": BTN_SURFACE_QSS,
+                            "ToolTip": "Bandingkan warna asli kamera (CST tetap aktif) vs hasil grading Anda.",
+                            "Weight": 0,
+                        }),
+                        ui.Button({
+                            "ID": "BtnRefreshTarget",
+                            "Text": "Muat",
+                            "MinimumSize": [44, 24],
+                            "StyleSheet": BTN_SURFACE_QSS,
+                            "ToolTip": "Baca ulang foto atau klip yang sedang dibuka di Resolve.",
                             "Weight": 0,
                         }),
                         ui.CheckBox({
                             "ID": "ChkAutoSync",
                             "Text": "Auto",
                             "Checked": True,
-                            "ToolTip": "Otomatis membaca perpindahan klip/foto sebelum menerapkan perubahan.",
-                            "Weight": 0,
-                        }),
-                    ]),
-
-                    ui.HGroup({"Weight": 0, "Spacing": 4}, [
-                        ui.ComboBox({
-                            "ID": "CmbSyncTarget",
-                            "MinimumSize": [122, 26],
-                            "ToolTip": "Pilih jenis container yang ingin dibuat/disinkronkan: Photo Album, Video Timeline, atau keduanya.",
-                            "Weight": 1,
-                        }),
-                        ui.Button({
-                            "ID": "BtnSyncMedia",
-                            "Text": "Sync",
-                            "MinimumSize": [56, 26],
-                            "StyleSheet": BTN_SURFACE_QSS,
-                            "ToolTip": "Generate atau sinkronkan media sesuai pilihan (Photo Album atau Video Timeline).",
-                            "Weight": 0,
-                        }),
-                        ui.Button({
-                            "ID": "BtnToggle60fps",
-                            "Text": "60fps: OFF",
-                            "MinimumSize": [76, 26],
-                            "StyleSheet": BTN_SURFACE_QSS,
-                            "ToolTip": "Toggle bypass efek berat (N02 NR, N07 Halation, N08 Glow) di seluruh klip/foto.",
-                            "Weight": 0,
-                        }),
-                        ui.Button({
-                            "ID": "BtnRefreshTarget",
-                            "Text": "Muat",
-                            "MinimumSize": [48, 26],
-                            "StyleSheet": BTN_SURFACE_QSS,
-                            "ToolTip": "Baca ulang klip/foto aktif dari Resolve.",
+                            "ToolTip": "Otomatis mengikuti saat Anda berpindah foto/klip.",
                             "Weight": 0,
                         }),
                     ]),
 
                     # ==========================================================
-                    # 5 SHORT TASK-FOCUSED TABS (ZERO OVERFLOW AT 360px WIDTH)
+                    # HEADER ROW 2: PHOTO ALBUM / TIMELINE CREATOR (NO FOLDERS!)
+                    # Flow: Import Foto -> Select di Media Pool -> Isi Nama -> Buat Album
+                    # ==========================================================
+                    ui.HGroup({"Weight": 0, "Spacing": 4}, [
+                        ui.ComboBox({
+                            "ID": "CmbSyncTarget",
+                            "MinimumSize": [102, 26],
+                            "MaximumSize": [110, 26],
+                            "ToolTip": "Pilih seperti di DaVinci Resolve: 'Photo Album' (objek Photo Album asli) atau 'Timeline'.",
+                            "Weight": 0,
+                        }),
+                        ui.LineEdit({
+                            "ID": "EdtAlbumName",
+                            "PlaceholderText": "Ketik nama Photo Album...",
+                            "MinimumSize": [115, 26],
+                            "ToolTip": "1. Import foto ke Media Pool\n2. Select foto yang diinginkan\n3. Pilih Photo Album atau Timeline\n4. Isi nama lalu klik tombol '+ Buat'",
+                            "Weight": 1,
+                        }),
+                        ui.Button({
+                            "ID": "BtnSyncMedia",
+                            "Text": "+ Photo Album",
+                            "MinimumSize": [106, 26],
+                            "StyleSheet": BTN_SURFACE_QSS,
+                            "ToolTip": "Buat Photo Album asli DaVinci Resolve (bukan Timeline) atau Timeline sesuai pilihan di kiri.",
+                            "Weight": 0,
+                        }),
+                    ]),
+
+                    # ==========================================================
+                    # 5 SIMPLE BEGINNER-FRIENDLY TABS
                     # ==========================================================
                     ui.TabBar({"ID": "MainTabs", "Weight": 0}),
 
                     ui.Stack({"ID": "MainStack", "Weight": 1}, [
                         # ======================================================
-                        # TAB 0: SETUP & COPY PRESET (7 COMPACT ROWS)
+                        # TAB 0: SETUP (CST OTOMATIS & COPYCAT PRESET)
                         # ======================================================
                         ui.VGroup({"Spacing": 5}, [
-                            ui.Label({"Text": "Pipeline 12-Node (DWG)", "StyleSheet": SECTION_LBL_QSS, "Weight": 0}),
+                            ui.Label({
+                                "Text": "1. Kamera & Ruang Warna (CST In / CST Out Otomatis)",
+                                "StyleSheet": SECTION_LBL_QSS,
+                                "Weight": 0,
+                            }),
                             ui.HGroup({"Weight": 0, "Spacing": 4}, [
-                                ui.Label({"Text": "Template", "MinimumSize": [64, 24], "StyleSheet": SECONDARY_LBL_QSS, "Weight": 0}),
-                                ui.ComboBox({
-                                    "ID": "CmbTemplate",
-                                    "MinimumSize": [160, 24],
-                                    "ToolTip": "Pilih profil output 12-Node (Rec.709 untuk Video, sRGB 2.2 untuk Photo Album).",
-                                    "Weight": 1,
+                                ui.Label({
+                                    "Text": "Kamera",
+                                    "MinimumSize": [68, 24],
+                                    "StyleSheet": SECONDARY_LBL_QSS,
+                                    "Weight": 0,
                                 }),
-                            ]),
-                            ui.HGroup({"Weight": 0, "Spacing": 4}, [
-                                ui.Label({"Text": "Kamera", "MinimumSize": [64, 24], "StyleSheet": SECONDARY_LBL_QSS, "Weight": 0}),
                                 ui.ComboBox({
                                     "ID": "CmbCamera",
                                     "MinimumSize": [160, 24],
-                                    "ToolTip": "Ruang warna kamera sumber pada Node 01 (CST_IN -> DaVinci Wide Gamut).",
+                                    "ToolTip": "Profil kamera sumber untuk efek Color Space Transform pada Node 01 (CST IN).",
                                     "Weight": 1,
                                 }),
                             ]),
-                            ui.HGroup({"Weight": 0, "Spacing": 5}, [
-                                ui.Button({
-                                    "ID": "BtnApplyMaster",
-                                    "Text": "Terapkan 12-Node",
-                                    "MinimumSize": [130, 28],
-                                    "StyleSheet": BTN_ACCENT_QSS,
-                                    "ToolTip": "Bangun dan konfigurasi seluruh 12 Node pada klip/foto aktif.",
-                                    "Weight": 1,
-                                }),
-                                ui.Button({
-                                    "ID": "BtnCaptureDrx",
-                                    "Text": "Simpan .drx",
-                                    "MinimumSize": [105, 28],
-                                    "StyleSheet": BTN_SURFACE_QSS,
-                                    "ToolTip": "Simpan struktur 12-Node klip aktif menjadi 5 Master Template .drx permanen (cukup 1x).",
+                            ui.HGroup({"Weight": 0, "Spacing": 4}, [
+                                ui.Label({
+                                    "Text": "Output",
+                                    "MinimumSize": [68, 24],
+                                    "StyleSheet": SECONDARY_LBL_QSS,
                                     "Weight": 0,
                                 }),
+                                ui.ComboBox({
+                                    "ID": "CmbTemplate",
+                                    "MinimumSize": [160, 24],
+                                    "ToolTip": "Tujuan warna akhir pada Node 11 (CST OUT): Video Rec.709, Foto sRGB, atau Film Analog.",
+                                    "Weight": 1,
+                                }),
                             ]),
+                            ui.Button({
+                                "ID": "BtnApplyMaster",
+                                "Text": "Pasang 12-Node + CST Berlabel",
+                                "MinimumSize": [0, 28],
+                                "StyleSheet": BTN_ACCENT_QSS,
+                                "ToolTip": "1 klik memasang 12 Node lengkap dengan label fungsi tiap node serta efek CST IN & CST OUT asli.",
+                                "Weight": 0,
+                            }),
 
                             self._divider(),
 
-                            ui.Label({"Text": "Copy Preset dari Foto Referensi", "StyleSheet": SECTION_LBL_QSS, "Weight": 0}),
+                            ui.Label({
+                                "Text": "2. Copy Preset dari Foto Referensi (CopyCat)",
+                                "StyleSheet": SECTION_LBL_QSS,
+                                "Weight": 0,
+                            }),
                             ui.HGroup({"Weight": 0, "Spacing": 5}, [
                                 ui.Button({
                                     "ID": "BtnPickRef",
-                                    "Text": "Pilih Foto...",
-                                    "MinimumSize": [90, 25],
+                                    "Text": "Pilih Referensi...",
+                                    "MinimumSize": [104, 25],
                                     "StyleSheet": BTN_SURFACE_QSS,
-                                    "ToolTip": "Pilih gambar JPG, JPEG, atau PNG sebagai referensi warna.",
+                                    "ToolTip": "Pilih gambar/screenshot (JPG/PNG) yang warnanya ingin ditiru.",
                                     "Weight": 0,
                                 }),
                                 ui.Label({
                                     "ID": "LblRefName",
-                                    "Text": "Belum ada foto referensi",
+                                    "Text": "Belum ada gambar referensi",
                                     "StyleSheet": SECONDARY_LBL_QSS,
                                     "Weight": 1,
                                 }),
                             ]),
                             ui.HGroup({"Weight": 0, "Spacing": 4}, [
-                                ui.Label({"Text": "Mode N12", "MinimumSize": [64, 24], "StyleSheet": SECONDARY_LBL_QSS, "Weight": 0}),
+                                ui.Label({
+                                    "Text": "Gaya Copy",
+                                    "MinimumSize": [68, 24],
+                                    "StyleSheet": SECONDARY_LBL_QSS,
+                                    "Weight": 0,
+                                }),
                                 ui.ComboBox({
                                     "ID": "CmbCopyLutMode",
                                     "MinimumSize": [160, 24],
-                                    "ToolTip": "Pilih metode pencocokan akhir di Node 12 sesudah ekstraksi parameter N03-N10.",
+                                    "ToolTip": "Pilih apakah ingin hasil akurat penuh atau dicocokkan ke koleksi LUT CutFlow.",
                                     "Weight": 1,
                                 }),
                             ]),
                             ui.HGroup({"Weight": 0, "Spacing": 4}, [
-                                ui.Label({"Text": "Intensitas", "MinimumSize": [64, 24], "StyleSheet": SECONDARY_LBL_QSS, "Weight": 0}),
+                                ui.Label({
+                                    "Text": "Kekuatan",
+                                    "MinimumSize": [68, 24],
+                                    "StyleSheet": SECONDARY_LBL_QSS,
+                                    "Weight": 0,
+                                }),
                                 ui.Slider({
                                     "ID": "SldCopyStr",
                                     "Minimum": 10,
                                     "Maximum": 100,
                                     "Value": 85,
-                                    "ToolTip": "Kekuatan pencocokan warna referensi (75-90% paling natural).",
+                                    "ToolTip": "Kekuatan tiruan warna (80-90% paling natural).",
                                     "Weight": 1,
                                 }),
                                 ui.LineEdit({
                                     "ID": "EdtCopyStr",
-                                    "Text": "85",
-                                    "MinimumSize": [40, 22],
-                                    "MaximumSize": [40, 22],
+                                    "Text": "85%",
+                                    "MinimumSize": [42, 22],
+                                    "MaximumSize": [42, 22],
                                     "Alignment": {"AlignRight": True},
-                                    "ToolTip": "Persentase kekuatan Copy Preset (10-100%).",
                                     "Weight": 0,
                                 }),
                                 ui.CheckBox({
                                     "ID": "ChkCopySkin",
-                                    "Text": "Skin",
+                                    "Text": "Jaga Kulit",
                                     "Checked": True,
-                                    "ToolTip": "Lindungi warna kulit agar tetap natural.",
+                                    "ToolTip": "Jaga warna kulit manusia tetap natural dan tidak ikut berubah ekstrem.",
                                     "Weight": 0,
                                 }),
                             ]),
-                            ui.Button({
-                                "ID": "BtnRunCopyPreset",
-                                "Text": "Analisis & Copy Warna ke 12-Node",
-                                "MinimumSize": [0, 28],
-                                "StyleSheet": BTN_SURFACE_QSS,
-                                "ToolTip": "Potret frame bersih (tanpa grade lama), ekstrak parameter N03-N10 + N12 secara presisi.",
+                            ui.HGroup({"Weight": 0, "Spacing": 5}, [
+                                ui.Button({
+                                    "ID": "BtnRunCopyPreset",
+                                    "Text": "Copy Warna Referensi",
+                                    "MinimumSize": [140, 28],
+                                    "StyleSheet": BTN_SURFACE_QSS,
+                                    "ToolTip": "Ekstrak warna referensi menjadi slider yang bisa langsung di-tweak di Tab Dasar & Warna.",
+                                    "Weight": 1,
+                                }),
+                                ui.Button({
+                                    "ID": "BtnRestoreCopy",
+                                    "Text": "Restore",
+                                    "Enabled": False,
+                                    "MinimumSize": [68, 28],
+                                    "StyleSheet": BTN_SURFACE_QSS,
+                                    "ToolTip": "Kembalikan warna foto/klip ke kondisi sebelum Copy Warna dijalankan.",
+                                    "Weight": 0,
+                                }),
+                            ]),
+                            ui.Label({
+                                "ID": "LblCopyRecipe",
+                                "Text": "Tips: Sesudah Copy Warna, Anda bebas menggeser slider di Tab Dasar & Warna.",
+                                "StyleSheet": HINT_LBL_QSS,
+                                "WordWrap": True,
                                 "Weight": 0,
                             }),
                             ui.VGap(0, 1),
                         ]),
 
                         # ======================================================
-                        # TAB 1: PRIMARY NODES (N03-N06, 8 COMPACT ROWS)
+                        # TAB 1: DASAR (BEGINNER-FRIENDLY PRIMARY BALANCE)
                         # ======================================================
-                        ui.VGroup({"Spacing": 4}, [
-                            ui.HGroup({"Weight": 0, "Spacing": 4}, [
+                        ui.VGroup({"Spacing": 5}, [
+                            ui.HGroup({"Weight": 0, "Spacing": 5}, [
                                 ui.Label({"Text": "Kunci:", "StyleSheet": SECONDARY_LBL_QSS, "Weight": 0}),
-                                ui.CheckBox({"ID": "ChkLockWB", "Text": "N03", "ToolTip": "Kunci Node 03 White Balance"}),
-                                ui.CheckBox({"ID": "ChkLockExp", "Text": "N04", "ToolTip": "Kunci Node 04 Exposure"}),
-                                ui.CheckBox({"ID": "ChkLockCon", "Text": "N05", "ToolTip": "Kunci Node 05 Contrast"}),
-                                ui.CheckBox({"ID": "ChkLockSat", "Text": "N06", "ToolTip": "Kunci Node 06 Saturation"}),
+                                ui.CheckBox({"ID": "ChkLockWB", "Text": "WB", "ToolTip": "Kunci Node WHITE BALANCE"}),
+                                ui.CheckBox({"ID": "ChkLockExp", "Text": "Exp", "ToolTip": "Kunci Node EXPOSURE"}),
+                                ui.CheckBox({"ID": "ChkLockCon", "Text": "Con", "ToolTip": "Kunci Node CONTRAST"}),
+                                ui.CheckBox({"ID": "ChkLockSat", "Text": "Sat", "ToolTip": "Kunci Node SATURATION"}),
+                                ui.HGap(0, 1),
                                 ui.Button({
                                     "ID": "BtnResetPrimary",
-                                    "Text": "Reset Primary",
-                                    "MinimumSize": [86, 23],
+                                    "Text": "Reset Dasar",
+                                    "MinimumSize": [84, 23],
                                     "StyleSheet": BTN_SURFACE_QSS,
-                                    "ToolTip": "Reset N03-N06 yang tidak dikunci ke standar netral DaVinci.",
+                                    "ToolTip": "Kembalikan seluruh slider Dasar ke angka netral.",
                                     "Weight": 0,
                                 }),
                             ]),
                             self._divider(),
-                            self._param_row("temp", "Temp (K)", "SldTemp", "EdtTemp", "BtnResTemp",
-                                            "Suhu warna N03 (-4000 dingin s/d +4000 hangat, netral 0)"),
-                            self._param_row("tint", "Tint", "SldTint", "EdtTint", "BtnResTint",
-                                            "Corak warna N03 (-100 hijau s/d +100 magenta, netral 0.0)"),
-                            self._param_row("exposure", "Exp (EV)", "SldExp", "EdtExp", "BtnResExp",
-                                            "Eksposur N04 dalam EV (netral +0.00)"),
-                            self._param_row("offset", "Offset", "SldOff", "EdtOff", "BtnResOff",
-                                            "Titik hitam / matte lift N04 (netral +0.000)"),
+                            self._param_row("temp", "Temp (Suhu)", "SldTemp", "EdtTemp", "BtnResTemp",
+                                            "Node 03 WHITE BALANCE: Kiri = Dingin/Biru, Kanan = Hangat/Kuning (netral 0)"),
+                            self._param_row("tint", "Tint (Corak)", "SldTint", "EdtTint", "BtnResTint",
+                                            "Node 03 WHITE BALANCE: Kiri = Hijau, Kanan = Pink/Magenta (netral 0)"),
+                            self._param_row("exposure", "Exposure", "SldExp", "EdtExp", "BtnResExp",
+                                            "Node 04 EXPOSURE: Terang / gelap keseluruhan gambar (netral +0.00)"),
+                            self._param_row("offset", "Hitam (Matte)", "SldOff", "EdtOff", "BtnResOff",
+                                            "Node 04 EXPOSURE: Angkat bayangan hitam pekat untuk efek pudar/matte (netral +0.000)"),
                             self._param_row("contrast", "Contrast", "SldCon", "EdtCon", "BtnResCon",
-                                            "Kontras N05 standar DaVinci (netral 1.000)"),
-                            self._param_row("pivot", "Pivot", "SldPiv", "EdtPiv", "BtnResPiv",
-                                            "Pusat kontras N05 (0.336 = Middle Gray DaVinci Wide Gamut)"),
+                                            "Node 05 CONTRAST: Pertegas perbedaan terang dan gelap (netral 1.000)"),
                             self._param_row("saturation", "Saturation", "SldSat", "EdtSat", "BtnResSat",
-                                            "Saturasi N06 skala DaVinci (0.00 B&W, 50.00 netral, 100.00 boost)"),
+                                            "Node 06 SATURATION: Kepekatan warna (0 = Hitam Putih, 50 = Netral, 100 = Pekat)"),
                             ui.VGap(0, 1),
                         ]),
 
                         # ======================================================
-                        # TAB 2: TONE (N10), 8-CH HSL (N09) & FX (N02/N07/N08)
+                        # TAB 2: WARNA & FX (TONE, LIVE 8-CH HSL & FILM FX)
                         # ======================================================
                         ui.VGroup({"Spacing": 4}, [
                             ui.TabBar({"ID": "SubTabsToneHsl", "Weight": 0}),
                             ui.Stack({"ID": "SubStackToneHsl", "Weight": 1}, [
-                                # --- SUB-PAGE 0: NODE 10 TONE RECOVERY ---
+                                # --- SUB-PAGE 0: TONE CAHAYA (NODE 10) ---
                                 ui.VGroup({"Spacing": 4}, [
-                                    ui.HGroup({"Weight": 0, "Spacing": 4}, [
-                                        ui.CheckBox({"ID": "ChkTone", "Text": "Aktif N10", "Checked": True, "ToolTip": "Aktif/bypass Node 10 Tone."}),
-                                        ui.CheckBox({"ID": "ChkLockTone", "Text": "Kunci", "ToolTip": "Kunci Node 10 Tone."}),
+                                    ui.HGroup({"Weight": 0, "Spacing": 5}, [
+                                        ui.CheckBox({"ID": "ChkTone", "Text": "Aktif", "Checked": True, "ToolTip": "Nyalakan/matikan Node 10 TONE."}),
+                                        ui.CheckBox({"ID": "ChkLockTone", "Text": "Kunci", "ToolTip": "Kunci Node 10 TONE."}),
+                                        ui.HGap(0, 1),
                                         ui.Button({
                                             "ID": "BtnBakeTone10",
-                                            "Text": "Bake 4-Zona",
-                                            "MinimumSize": [82, 23],
-                                            "StyleSheet": BTN_ACCENT_QSS,
-                                            "ToolTip": "Cetak kurva pemisahan murni 4-zona DWG ke Node 10.",
+                                            "Text": "Haluskan 4-Zona",
+                                            "MinimumSize": [98, 23],
+                                            "StyleSheet": BTN_SURFACE_QSS,
+                                            "ToolTip": "Opsional: Pisahkan area Highlight & Shadow lebih halus di Node 10.",
                                             "Weight": 0,
                                         }),
                                         ui.Button({
                                             "ID": "BtnResetTone",
                                             "Text": "Reset",
-                                            "MinimumSize": [50, 23],
+                                            "MinimumSize": [52, 23],
                                             "StyleSheet": BTN_SURFACE_QSS,
-                                            "ToolTip": "Reset seluruh parameter Tone N10 ke 0.",
+                                            "ToolTip": "Reset seluruh slider Tone Cahaya ke 0.",
                                             "Weight": 0,
                                         }),
                                     ]),
-                                    self._param_row("highlights", "Highlights", "SldHi", "EdtHi", "BtnResHi"),
-                                    self._param_row("shadows", "Shadows", "SldSh", "EdtSh", "BtnResSh"),
-                                    self._param_row("whites", "Whites", "SldWh", "EdtWh", "BtnResWh"),
-                                    self._param_row("blacks", "Blacks", "SldBl", "EdtBl", "BtnResBl"),
-                                    self._param_row("vibrance", "Vibrance", "SldVib", "EdtVib", "BtnResVib"),
+                                    self._param_row("highlights", "Highlights", "SldHi", "EdtHi", "BtnResHi",
+                                                    "Node 10 TONE: Area terang / langit"),
+                                    self._param_row("shadows", "Shadows", "SldSh", "EdtSh", "BtnResSh",
+                                                    "Node 10 TONE: Area bayangan gelap"),
+                                    self._param_row("whites", "Whites", "SldWh", "EdtWh", "BtnResWh",
+                                                    "Node 10 TONE: Titik paling putih"),
+                                    self._param_row("blacks", "Blacks", "SldBl", "EdtBl", "BtnResBl",
+                                                    "Node 10 TONE: Titik paling hitam"),
+                                    self._param_row("vibrance", "Vibrance", "SldVib", "EdtVib", "BtnResVib",
+                                                    "Node 10 TONE: Hidupkan warna pucat tanpa membuat kulit terlalu pekat"),
                                     ui.VGap(0, 1),
                                 ]),
 
-                                # --- SUB-PAGE 1: NODE 09 8-CHANNEL HSL ---
+                                # --- SUB-PAGE 1: 8 WARNA HSL (NODE 09 - AUTO LIVE!) ---
                                 ui.VGroup({"Spacing": 4}, [
                                     ui.HGroup({"Weight": 0, "Spacing": 4}, [
-                                        ui.CheckBox({"ID": "ChkHSL", "Text": "Aktif N09", "Checked": True, "ToolTip": "Aktif/bypass Node 09 HSL.", "Weight": 0}),
-                                        ui.CheckBox({"ID": "ChkLockHSL", "Text": "Kunci", "ToolTip": "Kunci Node 09 HSL.", "Weight": 0}),
+                                        ui.CheckBox({"ID": "ChkHSL", "Text": "Aktif", "Checked": True, "ToolTip": "Nyalakan/matikan Node 09 HSL COLOR.", "Weight": 0}),
+                                        ui.CheckBox({"ID": "ChkLockHSL", "Text": "Kunci", "ToolTip": "Kunci Node 09 HSL COLOR.", "Weight": 0}),
                                         ui.ComboBox({
                                             "ID": "CmbHslChannel",
                                             "MinimumSize": [110, 23],
-                                            "ToolTip": "Pilih 1 dari 8 kanal warna spesifik.",
-                                            "Weight": 1,
-                                        }),
-                                    ]),
-                                    self._param_row("hsl_hue", "Hue", "SldHslH", "EdtHslH", "BtnResHslH"),
-                                    self._param_row("hsl_sat", "Sat", "SldHslS", "EdtHslS", "BtnResHslS"),
-                                    self._param_row("hsl_lum", "Lum", "SldHslL", "EdtHslL", "BtnResHslL"),
-                                    self._param_row("skin_prot", "Skin (%)", "SldSkinProt", "EdtSkinProt", "BtnResSkinProt"),
-                                    ui.HGroup({"Weight": 0, "Spacing": 4}, [
-                                        ui.Button({
-                                            "ID": "BtnApplyHSL",
-                                            "Text": "Terapkan 8-Ch HSL ke N09",
-                                            "MinimumSize": [140, 25],
-                                            "StyleSheet": BTN_ACCENT_QSS,
-                                            "ToolTip": "Cetak dan pasang perubahan 8 kanal warna ke Node 09.",
+                                            "ToolTip": "Pilih warna spesifik yang ingin diatur (langsung diterapkan otomatis!).",
                                             "Weight": 1,
                                         }),
                                         ui.Button({
                                             "ID": "BtnResetAllHSL",
-                                            "Text": "Reset 8 Warna",
-                                            "MinimumSize": [90, 25],
+                                            "Text": "Reset",
+                                            "MinimumSize": [50, 23],
                                             "StyleSheet": BTN_SURFACE_QSS,
-                                            "ToolTip": "Kembalikan seluruh 8 kanal warna HSL ke 0.",
+                                            "ToolTip": "Kembalikan seluruh 8 warna HSL ke netral.",
                                             "Weight": 0,
                                         }),
                                     ]),
+                                    self._param_row("hsl_hue", "Geser Warna", "SldHslH", "EdtHslH", "BtnResHslH",
+                                                    "Node 09 HSL COLOR: Geser rona warna terpilih (misal Biru -> Toska)"),
+                                    self._param_row("hsl_sat", "Kepekatan", "SldHslS", "EdtHslS", "BtnResHslS",
+                                                    "Node 09 HSL COLOR: Tambah atau kurangi saturasi warna terpilih"),
+                                    self._param_row("hsl_lum", "Terang", "SldHslL", "EdtHslL", "BtnResHslL",
+                                                    "Node 09 HSL COLOR: Terangkan atau gelapkan warna terpilih"),
+                                    self._param_row("skin_prot", "Jaga Kulit", "SldSkinProt", "EdtSkinProt", "BtnResSkinProt",
+                                                    "Node 09 HSL COLOR: Persentase pelindung warna kulit manusia (0-100%)"),
+                                    ui.Label({
+                                        "Text": "Perubahan 8 Warna otomatis diterapkan langsung ke Node 09 (HSL COLOR).",
+                                        "StyleSheet": HINT_LBL_QSS,
+                                        "Weight": 0,
+                                    }),
                                     ui.VGap(0, 1),
                                 ]),
                             ]),
 
                             self._divider(),
                             ui.HGroup({"Weight": 0, "Spacing": 6}, [
-                                ui.Label({"Text": "FX:", "StyleSheet": SECTION_LBL_QSS, "Weight": 0}),
-                                ui.CheckBox({"ID": "ChkNR", "Text": "N02 NR", "ToolTip": "Aktif/bypass Node 02 Noise Reduction."}),
-                                ui.CheckBox({"ID": "ChkHalation", "Text": "N07 Halation", "ToolTip": "Aktif/bypass Node 07 Film Halation."}),
-                                ui.CheckBox({"ID": "ChkGlow", "Text": "N08 Glow", "ToolTip": "Aktif/bypass Node 08 Soft Glow."}),
+                                ui.CheckBox({"ID": "ChkNR", "Text": "Denoise", "ToolTip": "Node 02 DENOISE (NR): Penghalus bintik noise."}),
+                                ui.CheckBox({"ID": "ChkHalation", "Text": "Halation", "ToolTip": "Node 07 HALATION: Pendaran merah-hangat ala film analog."}),
+                                ui.CheckBox({"ID": "ChkGlow", "Text": "Glow", "ToolTip": "Node 08 GLOW: Cahaya lembut sinematik."}),
+                                ui.HGap(0, 1),
+                                ui.Button({
+                                    "ID": "BtnToggle60fps",
+                                    "Text": "60fps: OFF",
+                                    "MinimumSize": [72, 23],
+                                    "StyleSheet": BTN_SURFACE_QSS,
+                                    "ToolTip": "Matikan sementara efek berat (Denoise, Halation, Glow) agar playback lancar 60fps.",
+                                    "Weight": 0,
+                                }),
                             ]),
                         ]),
 
                         # ======================================================
-                        # TAB 3: NODE 12 LUT BROWSER & COPY LUT SAVER (7 ROWS)
+                        # TAB 3 (TAB KE-4): LUT (ULTRA-SIMPLE CutFlow_xxxxxx UI!)
                         # ======================================================
-                        ui.VGroup({"Spacing": 5}, [
-                            ui.HGroup({"Weight": 0, "Spacing": 4}, [
-                                ui.CheckBox({"ID": "ChkLutOn", "Text": "Aktif N12", "Checked": True, "ToolTip": "Aktif/bypass Node 12 LUT."}),
-                                ui.CheckBox({"ID": "ChkLockLut", "Text": "Kunci", "ToolTip": "Kunci Node 12 dari perubahan preset/sync."}),
-                                ui.Button({
-                                    "ID": "BtnReadNode12",
-                                    "Text": "Baca N12",
-                                    "MinimumSize": [64, 23],
-                                    "StyleSheet": BTN_SURFACE_QSS,
-                                    "ToolTip": "Sinkronkan nama LUT yang sedang terpasang di Node 12.",
+                        ui.VGroup({"Spacing": 6}, [
+                            ui.HGroup({"Weight": 0, "Spacing": 5}, [
+                                ui.Label({
+                                    "ID": "LblActiveLut",
+                                    "Text": "LUT Aktif: (Belum dipasang)",
+                                    "StyleSheet": SECTION_LBL_QSS,
+                                    "Weight": 1,
+                                }),
+                                ui.CheckBox({
+                                    "ID": "ChkLutOn",
+                                    "Text": "Aktif",
+                                    "Checked": True,
+                                    "ToolTip": "Nyalakan atau matikan Node 12 CREATIVE LUT.",
+                                    "Weight": 0,
+                                }),
+                                ui.CheckBox({
+                                    "ID": "ChkLockLut",
+                                    "Text": "Kunci",
+                                    "ToolTip": "Kunci LUT agar tidak terganti saat Copy Preset / Batch Sync.",
                                     "Weight": 0,
                                 }),
                                 ui.Button({
                                     "ID": "BtnClearNode12",
                                     "Text": "Lepas",
-                                    "MinimumSize": [50, 23],
+                                    "MinimumSize": [52, 23],
                                     "StyleSheet": BTN_SURFACE_QSS,
-                                    "ToolTip": "Kosongkan LUT pada Node 12.",
+                                    "ToolTip": "Lepas LUT dari Node 12 (CREATIVE LUT).",
                                     "Weight": 0,
                                 }),
                             ]),
+
                             ui.HGroup({"Weight": 0, "Spacing": 4}, [
-                                ui.Label({"Text": "Kategori", "MinimumSize": [60, 24], "StyleSheet": SECONDARY_LBL_QSS, "Weight": 0}),
-                                ui.ComboBox({"ID": "CmbLutCat", "MinimumSize": [160, 24], "ToolTip": "13 kategori LUT CutFlow bawaan.", "Weight": 1}),
+                                ui.Label({
+                                    "Text": "Kategori",
+                                    "MinimumSize": [64, 25],
+                                    "StyleSheet": SECONDARY_LBL_QSS,
+                                    "Weight": 0,
+                                }),
+                                ui.ComboBox({
+                                    "ID": "CmbLutCat",
+                                    "MinimumSize": [160, 25],
+                                    "ToolTip": "Pilih tema warna LUT CutFlow.",
+                                    "Weight": 1,
+                                }),
                             ]),
+
                             ui.HGroup({"Weight": 0, "Spacing": 4}, [
-                                ui.Label({"Text": "Preset", "MinimumSize": [60, 24], "StyleSheet": SECONDARY_LBL_QSS, "Weight": 0}),
-                                ui.ComboBox({"ID": "CmbLutItem", "MinimumSize": [160, 24], "ToolTip": "Daftar file .cube dalam kategori aktif.", "Weight": 1}),
+                                ui.Label({
+                                    "Text": "Pilih LUT",
+                                    "MinimumSize": [64, 25],
+                                    "StyleSheet": SECONDARY_LBL_QSS,
+                                    "Weight": 0,
+                                }),
+                                ui.ComboBox({
+                                    "ID": "CmbLutItem",
+                                    "MinimumSize": [160, 25],
+                                    "ToolTip": "Pilih LUT CutFlow_xxxxxx (otomatis langsung terpasang ke Node 12!).",
+                                    "Weight": 1,
+                                }),
                             ]),
+
                             ui.HGroup({"Weight": 0, "Spacing": 5}, [
                                 ui.Button({
                                     "ID": "BtnPrevLut",
-                                    "Text": "< Prev",
-                                    "MinimumSize": [60, 27],
+                                    "Text": "< Sebelumnya",
+                                    "MinimumSize": [88, 28],
                                     "StyleSheet": BTN_SURFACE_QSS,
-                                    "ToolTip": "Coba LUT sebelumnya pada klip aktif.",
+                                    "ToolTip": "Coba LUT sebelumnya.",
                                     "Weight": 0,
                                 }),
                                 ui.Button({
                                     "ID": "BtnApplyLut",
-                                    "Text": "Pasang LUT ke Node 12",
-                                    "MinimumSize": [130, 27],
+                                    "Text": "Pasang LUT",
+                                    "MinimumSize": [110, 28],
                                     "StyleSheet": BTN_ACCENT_QSS,
-                                    "ToolTip": "Terapkan LUT terpilih ke Node 12 (Post-CST Out).",
+                                    "ToolTip": "Pasang LUT CutFlow_xxxxxx terpilih ke Node 12 (CREATIVE LUT).",
                                     "Weight": 1,
                                 }),
                                 ui.Button({
                                     "ID": "BtnNextLut",
-                                    "Text": "Next >",
-                                    "MinimumSize": [60, 27],
+                                    "Text": "Berikutnya >",
+                                    "MinimumSize": [88, 28],
                                     "StyleSheet": BTN_SURFACE_QSS,
-                                    "ToolTip": "Coba LUT berikutnya pada klip aktif.",
+                                    "ToolTip": "Coba LUT berikutnya.",
                                     "Weight": 0,
                                 }),
                             ]),
 
                             self._divider(),
-                            ui.Label({"Text": "Top-3 Match Copy Preset (Klik untuk Coba)", "StyleSheet": SECTION_LBL_QSS, "Weight": 0}),
+
+                            ui.Label({
+                                "Text": "Rekomendasi LUT Terdekat (Hasil Copy Preset):",
+                                "StyleSheet": SECONDARY_LBL_QSS,
+                                "Weight": 0,
+                            }),
                             ui.HGroup({"Weight": 0, "Spacing": 4}, [
                                 ui.Button({
                                     "ID": "BtnMatch1",
-                                    "Text": "1: (Belum ada)",
+                                    "Text": "#1 (Belum ada)",
                                     "Enabled": False,
                                     "StyleSheet": BTN_SURFACE_QSS,
-                                    "ToolTip": "Jalankan Copy Preset di Tab Setup untuk mengisi rekomendasi LUT terdekat.",
+                                    "ToolTip": "Rekomendasi LUT CutFlow ke-1 dari Copy Preset.",
                                 }),
                                 ui.Button({
                                     "ID": "BtnMatch2",
-                                    "Text": "2: -",
+                                    "Text": "#2 -",
                                     "Enabled": False,
                                     "StyleSheet": BTN_SURFACE_QSS,
-                                    "ToolTip": "Kandidat LUT terdekat ke-2 dari hasil Copy Preset.",
+                                    "ToolTip": "Rekomendasi LUT CutFlow ke-2 dari Copy Preset.",
                                 }),
                                 ui.Button({
                                     "ID": "BtnMatch3",
-                                    "Text": "3: -",
+                                    "Text": "#3 -",
                                     "Enabled": False,
                                     "StyleSheet": BTN_SURFACE_QSS,
-                                    "ToolTip": "Kandidat LUT terdekat ke-3 dari hasil Copy Preset.",
+                                    "ToolTip": "Rekomendasi LUT CutFlow ke-3 dari Copy Preset.",
                                 }),
                             ]),
+
+                            self._divider(),
+
+                            ui.Label({
+                                "Text": "Simpan Grade Jadi LUT Baru (Otomatis CutFlow_xxxxxx.cube):",
+                                "StyleSheet": SECONDARY_LBL_QSS,
+                                "Weight": 0,
+                            }),
                             ui.HGroup({"Weight": 0, "Spacing": 4}, [
                                 ui.LineEdit({
                                     "ID": "EdtPermLutName",
-                                    "PlaceholderText": "Nama simpan .cube Copy Preset...",
-                                    "MinimumSize": [140, 24],
+                                    "PlaceholderText": "Ketik nama (misal: Moody_Senja)...",
+                                    "MinimumSize": [140, 25],
+                                    "ToolTip": "Otomatis disimpan dengan format CutFlow_NamaAnda.cube.",
                                     "Weight": 1,
                                 }),
                                 ui.Button({
                                     "ID": "BtnSavePermLut",
-                                    "Text": "Simpan .cube",
-                                    "MinimumSize": [88, 24],
+                                    "Text": "Simpan LUT",
+                                    "MinimumSize": [88, 25],
                                     "StyleSheet": BTN_SURFACE_QSS,
-                                    "ToolTip": "Simpan Residual LUT hasil Copy Preset ke folder LUT permanen Resolve.",
+                                    "ToolTip": "Simpan hasil Copy Preset atau racikan warna saat ini menjadi file CutFlow_xxxxxx.cube.",
                                     "Weight": 0,
                                 }),
                             ]),
@@ -4444,56 +6640,66 @@ class CutFlowPanelApp:
                         ]),
 
                         # ======================================================
-                        # TAB 4: BATCH SYNC, JSON PRESET & SYSTEM INSPECTOR
+                        # TAB 4 (TAB KE-5): BATCH SYNC, PRESET & NODE LABELS
                         # ======================================================
                         ui.VGroup({"Spacing": 4}, [
+                            ui.Label({
+                                "Text": "Salin Warna ke Foto / Klip Lain di Album / Timeline",
+                                "StyleSheet": SECTION_LBL_QSS,
+                                "Weight": 0,
+                            }),
                             ui.CheckBox({
                                 "ID": "ChkSyncMaster",
-                                "Text": "Otomatis bangun 12-Node (.drx) pada target yang belum 12-Node",
+                                "Text": "Pasang 12-Node + CST otomatis pada foto/klip tujuan",
                                 "Checked": True,
                                 "Weight": 0,
                             }),
-                            ui.HGroup({"Weight": 0, "Spacing": 6}, [
-                                ui.CheckBox({"ID": "ChkSyncWB", "Text": "WB", "Checked": False}),
-                                ui.CheckBox({"ID": "ChkSyncExp", "Text": "Exp", "Checked": False}),
-                                ui.CheckBox({"ID": "ChkSyncCon", "Text": "Con", "Checked": True}),
-                                ui.CheckBox({"ID": "ChkSyncSat", "Text": "Sat", "Checked": True}),
-                                ui.CheckBox({"ID": "ChkSyncToneHSL", "Text": "Tone/HSL", "Checked": True}),
-                                ui.CheckBox({"ID": "ChkSyncFX", "Text": "FX", "Checked": True}),
-                                ui.CheckBox({"ID": "ChkSyncLut", "Text": "LUT", "Checked": True}),
-                            ]),
+                            ui.CheckBox({
+                                "ID": "ChkSyncLight",
+                                "Text": "Ikut Suhu & Terang (White Balance + Exposure)",
+                                "Checked": False,
+                                "ToolTip": "Centang jika pencahayaan seluruh foto/klip sama persis.",
+                                "Weight": 0,
+                            }),
+                            ui.CheckBox({
+                                "ID": "ChkSyncStyle",
+                                "Text": "Ikut Gaya Warna & LUT (Contrast, Tone, HSL, FX, LUT)",
+                                "Checked": True,
+                                "Weight": 0,
+                            }),
                             ui.HGroup({"Weight": 0, "Spacing": 4}, [
                                 ui.ComboBox({"ID": "CmbSyncScope", "MinimumSize": [150, 25], "Weight": 1}),
                                 ui.Button({
                                     "ID": "BtnRunSync",
-                                    "Text": "Sync Batch",
-                                    "MinimumSize": [88, 25],
+                                    "Text": "Salin ke Semua",
+                                    "MinimumSize": [104, 25],
                                     "StyleSheet": BTN_ACCENT_QSS,
-                                    "ToolTip": "Salin parameter yang dicentang ke seluruh klip/foto tujuan.",
+                                    "ToolTip": "Terapkan warna ke seluruh foto di Photo Album atau klip di Timeline.",
                                     "Weight": 0,
                                 }),
                             ]),
 
                             self._divider(),
+                            ui.Label({"Text": "Simpan / Pakai Preset CutFlow", "StyleSheet": SECTION_LBL_QSS, "Weight": 0}),
                             ui.HGroup({"Weight": 0, "Spacing": 4}, [
-                                ui.ComboBox({"ID": "CmbSavedPresets", "MinimumSize": [130, 24], "ToolTip": "Preset JSON 12-Node tersimpan.", "Weight": 1}),
-                                ui.Button({"ID": "BtnLoadPreset", "Text": "Muat", "MinimumSize": [48, 24], "StyleSheet": BTN_SURFACE_QSS, "Weight": 0}),
+                                ui.ComboBox({"ID": "CmbSavedPresets", "MinimumSize": [130, 24], "Weight": 1}),
+                                ui.Button({"ID": "BtnLoadPreset", "Text": "Pakai", "MinimumSize": [52, 24], "StyleSheet": BTN_SURFACE_QSS, "Weight": 0}),
                                 ui.Button({"ID": "BtnDeletePreset", "Text": "Hapus", "MinimumSize": [52, 24], "StyleSheet": BTN_SURFACE_QSS, "Weight": 0}),
                             ]),
                             ui.HGroup({"Weight": 0, "Spacing": 4}, [
-                                ui.LineEdit({"ID": "EdtPresetName", "PlaceholderText": "Nama preset JSON baru...", "MinimumSize": [130, 24], "Weight": 1}),
-                                ui.Button({"ID": "BtnSavePreset", "Text": "Simpan Preset", "MinimumSize": [96, 24], "StyleSheet": BTN_SURFACE_QSS, "Weight": 0}),
+                                ui.LineEdit({"ID": "EdtPresetName", "PlaceholderText": "Nama preset baru...", "MinimumSize": [130, 24], "Weight": 1}),
+                                ui.Button({"ID": "BtnSavePreset", "Text": "Simpan", "MinimumSize": [72, 24], "StyleSheet": BTN_SURFACE_QSS, "Weight": 0}),
                             ]),
 
                             self._divider(),
                             ui.HGroup({"Weight": 0, "Spacing": 4}, [
-                                ui.Label({"Text": "Inspeksi 12-Node & Sistem", "StyleSheet": SECTION_LBL_QSS, "Weight": 1}),
-                                ui.Button({"ID": "BtnRunDiag", "Text": "Cek Ulang", "MinimumSize": [72, 22], "StyleSheet": BTN_SURFACE_QSS, "Weight": 0}),
+                                ui.Label({"Text": "Daftar Label 12-Node Aktif", "StyleSheet": SECTION_LBL_QSS, "Weight": 1}),
+                                ui.Button({"ID": "BtnRunDiag", "Text": "Cek Node", "MinimumSize": [68, 22], "StyleSheet": BTN_SURFACE_QSS, "Weight": 0}),
                             ]),
                             ui.TextEdit({
                                 "ID": "TxtDiag",
                                 "ReadOnly": True,
-                                "MinimumSize": [0, 64],
+                                "MinimumSize": [0, 62],
                                 "StyleSheet": "font-family: 'Consolas', 'Courier New', monospace; font-size: 10px; background-color: #202227; color: #F3F4F6;",
                                 "Weight": 1,
                             }),
@@ -4501,11 +6707,11 @@ class CutFlowPanelApp:
                     ]),
 
                     # ==========================================================
-                    # COMPACT PERSISTENT STATUS FOOTER (WCAG AAA CONTRAST)
+                    # PERSISTENT STATUS FOOTER
                     # ==========================================================
                     ui.Label({
                         "ID": "LblAlertBanner",
-                        "Text": "INFO: Pilih Photo Album atau Video Timeline di atas lalu klik Sync.",
+                        "Text": "INFO: Import foto -> pilih di Media Pool -> isi nama Photo Album -> klik '+ Buat Album'.",
                         "StyleSheet": ALERT_STYLES["INFO"],
                         "WordWrap": True,
                         "MinimumSize": [0, 28],
@@ -4530,72 +6736,76 @@ class CutFlowPanelApp:
     # --------------------------------------------------------------------------
     def _populate_initial_data(self):
         itm = self.itm
-        itm["MainTabs"].AddTab("Setup")
-        itm["MainTabs"].AddTab("Primary")
-        itm["MainTabs"].AddTab("Tone/HSL")
-        itm["MainTabs"].AddTab("LUT")
-        itm["MainTabs"].AddTab("Batch")
-        itm["MainStack"].CurrentIndex = 0
+        self._updating_ui = True
+        try:
+            itm["MainTabs"].AddTab("Setup")
+            itm["MainTabs"].AddTab("Dasar")
+            itm["MainTabs"].AddTab("Warna")
+            itm["MainTabs"].AddTab("LUT")
+            itm["MainTabs"].AddTab("Batch")
+            itm["MainStack"].CurrentIndex = 0
 
-        itm["SubTabsToneHsl"].AddTab("N10 Tone (5)")
-        itm["SubTabsToneHsl"].AddTab("N09 8-Ch HSL")
-        itm["SubStackToneHsl"].CurrentIndex = 0
+            itm["SubTabsToneHsl"].AddTab("Tone Cahaya")
+            itm["SubTabsToneHsl"].AddTab("8 Warna (HSL)")
+            itm["SubStackToneHsl"].CurrentIndex = 0
 
-        for _, label in SYNC_TARGET_MODES:
-            itm["CmbSyncTarget"].AddItem(label)
+            for _, label in SYNC_TARGET_MODES:
+                itm["CmbSyncTarget"].AddItem(label)
 
-        for name in MASTER_TEMPLATES.keys():
-            itm["CmbTemplate"].AddItem(name)
+            for cam in CAMERA_INPUT_PROFILES.keys():
+                itm["CmbCamera"].AddItem(cam)
 
-        for cam in CAMERA_INPUT_PROFILES.keys():
-            itm["CmbCamera"].AddItem(cam)
+            for name in MASTER_TEMPLATES.keys():
+                itm["CmbTemplate"].AddItem(name)
 
-        itm["CmbCopyLutMode"].AddItem("Residual .cube Halus (Split-Tone & Kurva)")
-        itm["CmbCopyLutMode"].AddItem("Auto-Match 101 LUT CutFlow + Kompensasi")
-        itm["CmbCopyLutMode"].AddItem("Murni Parameter N03-N10 (Tanpa LUT N12)")
+            itm["CmbCopyLutMode"].AddItem("Akurat Penuh (Slider + CutFlow LUT)")
+            itm["CmbCopyLutMode"].AddItem("Cocokkan ke Koleksi LUT CutFlow")
 
-        for _, label in HSL_CHANNELS:
-            itm["CmbHslChannel"].AddItem(label)
+            for _, label in HSL_CHANNELS:
+                itm["CmbHslChannel"].AddItem(label)
 
-        for sc in (
-            "Semua Klip / Seluruh Foto",
-            "Hanya Video Track 1",
-            "Kamera Metadata Sama",
-            "Hanya Klip Ber-Flag",
-        ):
-            itm["CmbSyncScope"].AddItem(sc)
+            itm["CmbSyncScope"].AddItem("Semua Foto / Klip")
+            itm["CmbSyncScope"].AddItem("Kamera Sama")
+            itm["CmbSyncScope"].AddItem("Klip Ber-Flag")
+        finally:
+            self._updating_ui = False
 
-        cats = self.catalog.get_category_names()
-        for c in cats:
-            count_in_c = len(self.catalog.get_luts_in_category(c))
-            itm["CmbLutCat"].AddItem(f"{c} ({count_in_c})")
-        if cats:
-            self._populate_lut_items_for_category(cats[0])
-
+        self._reload_lut_categories_combo()
         self._refresh_saved_presets_combo()
-        self._refresh_drx_button_label()
+
+    def _reload_lut_categories_combo(self, keep_category=None):
+        self._updating_ui = True
+        try:
+            self.itm["CmbLutCat"].Clear()
+            self._cat_keys = self.catalog.get_category_names()
+            for c_key in self._cat_keys:
+                friendly = self.catalog.get_category_label(c_key)
+                cnt = len(self.catalog.get_luts_in_category(c_key))
+                self.itm["CmbLutCat"].AddItem(f"{friendly} ({cnt})")
+            sel_idx = 0
+            if keep_category and keep_category in self._cat_keys:
+                sel_idx = self._cat_keys.index(keep_category)
+            if self._cat_keys:
+                self.itm["CmbLutCat"].CurrentIndex = sel_idx
+        finally:
+            self._updating_ui = False
+
+        if self._cat_keys:
+            self._populate_lut_items_for_category(self._cat_keys[sel_idx])
 
     def _selected_sync_target_mode(self):
         idx = max(0, min(len(SYNC_TARGET_MODES) - 1, int(self.itm["CmbSyncTarget"].CurrentIndex)))
         return SYNC_TARGET_MODES[idx][0]
 
     def _selected_lut_category_key(self):
-        raw = self.itm["CmbLutCat"].CurrentText or ""
-        return raw.split(" (")[0].strip()
+        if not self._cat_keys:
+            return ""
+        idx = max(0, min(len(self._cat_keys) - 1, int(self.itm["CmbLutCat"].CurrentIndex)))
+        return self._cat_keys[idx]
 
     def _selected_hsl_channel_key(self):
         idx = max(0, min(len(HSL_CHANNELS) - 1, int(self.itm["CmbHslChannel"].CurrentIndex)))
         return HSL_CHANNELS[idx][0]
-
-    def _refresh_drx_button_label(self):
-        drxs = self.bridge.get_available_drx_templates()
-        total = len(MASTER_TEMPLATES)
-        if len(drxs) >= total:
-            self.itm["BtnCaptureDrx"].Text = f"Simpan .drx ({total}/{total})"
-        elif len(drxs) > 0:
-            self.itm["BtnCaptureDrx"].Text = f"Simpan .drx ({len(drxs)}/{total})"
-        else:
-            self.itm["BtnCaptureDrx"].Text = "Simpan .drx (0/5)"
 
     def _populate_lut_items_for_category(self, category):
         self._updating_ui = True
@@ -4603,7 +6813,7 @@ class CutFlowPanelApp:
             self.itm["CmbLutItem"].Clear()
             self._current_cat_luts = list(self.catalog.get_luts_in_category(category))
             for entry in self._current_cat_luts:
-                self.itm["CmbLutItem"].AddItem(entry["filename"])
+                self.itm["CmbLutItem"].AddItem(entry["cutflow_name"])
         finally:
             self._updating_ui = False
 
@@ -4625,132 +6835,201 @@ class CutFlowPanelApp:
             self.itm["BtnDeletePreset"].Enabled = False
 
     # --------------------------------------------------------------------------
-    # Live Target Context & Smart Sync Mode Alignment
+    # Live Target Context & Photo Album Header Updates
     # --------------------------------------------------------------------------
     @staticmethod
     def _truncate_text(text, limit=28):
         s = str(text or "")
         return s if len(s) <= limit else (s[: limit - 2] + "..")
 
+    def _sync_media_bar_labels(self, ctx):
+        mode_key = self._selected_sync_target_mode()
+        sel_photo_cnt = len(ctx.get("selected_photo_items") or [])
+        imp_photo_cnt = len(ctx.get("album_photo_items") or [])
+
+        if mode_key == "video_timeline":
+            self.itm["EdtAlbumName"].PlaceholderText = "Ketik nama Timeline..."
+            self.itm["BtnSyncMedia"].Text = "+ Timeline"
+        else:
+            self.itm["EdtAlbumName"].PlaceholderText = "Ketik nama Photo Album..."
+            if not self._user_typed_album_name:
+                self._updating_ui = True
+                try:
+                    default_alb = ctx.get("suggested_album_name") or "Photo Album 1"
+                    self.itm["EdtAlbumName"].Text = default_alb
+                finally:
+                    self._updating_ui = False
+
+            typed = (self.itm["EdtAlbumName"].Text or "").strip()
+            existing_names = set(ctx.get("existing_album_names") or [])
+            if typed and typed in existing_names:
+                self.itm["BtnSyncMedia"].Text = "+ Tambah Foto"
+            else:
+                self.itm["BtnSyncMedia"].Text = "+ Photo Album"
+
+            if sel_photo_cnt > 0:
+                self.itm["EdtAlbumName"].ToolTip = f"{sel_photo_cnt} foto terpilih di Media Pool siap dibuatkan Photo Album asli."
+            elif imp_photo_cnt > 0:
+                self.itm["EdtAlbumName"].ToolTip = f"{imp_photo_cnt} foto ter-import di Media Pool. Pilih foto lalu klik '{self.itm['BtnSyncMedia'].Text}'."
+
     def _update_header_badges(self, ctx):
         mode = ctx["mode"]
-        if mode == "PHOTO_ALBUM_SYNCED":
-            self.itm["BadgeMode"].Text = f"ALBUM ({len(ctx['album_photo_items'])})"
-            self.itm["BadgeMode"].StyleSheet = PILL_STYLES["READY"]
-        elif mode == "PHOTO_ALBUM_PENDING":
-            extra = f"+{ctx['pending_new_photos']}" if ctx["pending_new_photos"] > 0 else "SYNC"
-            self.itm["BadgeMode"].Text = f"ALBUM ({extra})"
-            self.itm["BadgeMode"].StyleSheet = PILL_STYLES["WARN"]
-        elif mode == "TIMELINE":
-            self.itm["BadgeMode"].Text = "TIMELINE"
-            self.itm["BadgeMode"].StyleSheet = PILL_STYLES["READY"]
-        else:
-            self.itm["BadgeMode"].Text = "IDLE"
-            self.itm["BadgeMode"].StyleSheet = PILL_STYLES["IDLE"]
-
-        # Smartly align default Sync Target dropdown until user explicitly picks one
         if not self._user_picked_sync_mode:
             self._updating_ui = True
             try:
-                if mode in ("PHOTO_ALBUM_SYNCED", "PHOTO_ALBUM_PENDING") or ctx.get("page") == "photo":
-                    self.itm["CmbSyncTarget"].CurrentIndex = 0  # Photo Album
+                if mode in ("PHOTO_ALBUM_SYNCED", "PHOTO_ALBUM_PENDING") or ctx.get("page") == "photo" or ctx.get("is_photo_clip"):
+                    self.itm["CmbSyncTarget"].CurrentIndex = 0
                 elif mode == "TIMELINE" or (ctx.get("folder_video_items") and not ctx.get("album_photo_items")):
-                    self.itm["CmbSyncTarget"].CurrentIndex = 1  # Video Timeline
+                    self.itm["CmbSyncTarget"].CurrentIndex = 1
             finally:
                 self._updating_ui = False
 
-        ncount = ctx["node_count"]
-        self.itm["BadgeNodes"].Text = f"{ncount}/12N"
-        self.itm["BadgeNodes"].StyleSheet = PILL_STYLES["READY"] if ncount >= TOTAL_PIPELINE_NODES else PILL_STYLES["WARN"]
+        self._sync_media_bar_labels(ctx)
 
-        if ctx["clip"]:
-            short_name = self._truncate_text(ctx["clip_name"], 26)
-            self.itm["LblActiveTarget"].Text = f"Target: {short_name}"
-            self.itm["LblActiveTarget"].ToolTip = f"Target Aktif: {ctx['clip_name']}"
-        elif ctx["album_photo_items"]:
-            self.itm["LblActiveTarget"].Text = f"Bin: {self._truncate_text(ctx['album_folder_name'], 18)} ({len(ctx['album_photo_items'])} foto)"
-        elif ctx.get("folder_video_items"):
-            self.itm["LblActiveTarget"].Text = f"Bin: {self._truncate_text(ctx['album_folder_name'], 18)} ({len(ctx['folder_video_items'])} klip)"
+        ncount = ctx["node_count"]
+        if ncount >= TOTAL_PIPELINE_NODES:
+            self.itm["BadgeNodes"].Text = "12 Node Siap"
+            self.itm["BadgeNodes"].StyleSheet = PILL_STYLES["READY"]
         else:
-            self.itm["LblActiveTarget"].Text = "Target: Belum ada media aktif"
+            self.itm["BadgeNodes"].Text = f"{ncount}/12 Node"
+            self.itm["BadgeNodes"].StyleSheet = PILL_STYLES["WARN"]
+
+        sel_photos = len(ctx.get("selected_photo_items") or [])
+        if ctx["clip"]:
+            prefix = "Foto" if ctx.get("is_photo_clip") else "Klip"
+            short_name = self._truncate_text(ctx["clip_name"], 22)
+            sel_tag = f" ({sel_photos} dipilih)" if sel_photos > 0 else ""
+            self.itm["LblActiveTarget"].Text = f"{prefix}: {short_name}{sel_tag}"
+            self.itm["LblActiveTarget"].ToolTip = f"{prefix} Aktif: {ctx['clip_name']}"
+        elif sel_photos > 0:
+            self.itm["LblActiveTarget"].Text = f"Media Pool: {sel_photos} foto dipilih"
+        elif ctx["album_photo_items"]:
+            self.itm["LblActiveTarget"].Text = f"Media Pool: {len(ctx['album_photo_items'])} foto siap dipilih"
+        elif ctx.get("folder_video_items"):
+            self.itm["LblActiveTarget"].Text = f"Media Pool: {len(ctx['folder_video_items'])} video siap"
+        else:
+            self.itm["LblActiveTarget"].Text = "Target: Import foto/video ke Media Pool"
+
+    def _reset_before_after_ui_button(self):
+        self._before_preview_active = False
+        self.itm["BtnBeforeAfter"].Text = "Before/After"
+        self.itm["BtnBeforeAfter"].StyleSheet = BTN_SURFACE_QSS
 
     def refresh_target_context(self, initial=False, silent=False):
         ctx = self.bridge.inspect_media_context()
-
-        if not initial and bool(self.itm["ChkAutoSync"].Checked) and ctx["clip"] is None:
-            if ctx["album_photo_items"] or ctx["folder_video_items"] or ctx["selected_mp_items"]:
-                ok, msg, _ = self.bridge.sync_media_target(self._selected_sync_target_mode(), switch_page=False)
-                if ok:
-                    ctx = self.bridge.inspect_media_context()
-                    if not silent:
-                        self.notify("SUCCESS", msg)
-
         self._update_header_badges(ctx)
-        self._refresh_drx_button_label()
+        self._reset_before_after_ui_button()
 
         clip = ctx["clip"]
         if not clip:
             self._active_clip_uid = "no_clip"
             if not initial and not silent:
-                if ctx["album_photo_items"]:
-                    self.notify("WARNING", f"Terdeteksi {len(ctx['album_photo_items'])} foto di '{ctx['album_folder_name']}'. Pilih 'Photo Album' lalu klik Sync.")
-                elif ctx.get("folder_video_items"):
-                    self.notify("WARNING", f"Terdeteksi {len(ctx['folder_video_items'])} klip video. Pilih 'Video Timeline' lalu klik Sync.")
+                sel_cnt = len(ctx.get("selected_photo_items") or [])
+                if sel_cnt > 0:
+                    self.notify("INFO", f"{sel_cnt} foto terpilih. Ketik nama Photo Album di atas lalu klik '+ Photo Album'.")
+                elif ctx["album_photo_items"]:
+                    self.notify("INFO", f"Ada {len(ctx['album_photo_items'])} foto di Media Pool. Pilih foto, ketik nama album, lalu klik '+ Photo Album'.")
                 else:
-                    self.notify("WARNING", "Belum ada klip/foto aktif. Impor media lalu klik Sync.")
+                    self.notify("WARNING", "Import beberapa foto atau video ke Media Pool terlebih dahulu.")
             self.run_diagnostics()
             return None
 
         self._active_clip_uid = ctx["clip_uid"]
         self.state = self.bridge.load_clip_state(clip)
+        self.itm["BtnRestoreCopy"].Enabled = (self._active_clip_uid in self._pre_copy_backups)
         self._push_state_to_ui()
         self.run_diagnostics()
 
         if not initial and not silent:
             if ctx["node_count"] < TOTAL_PIPELINE_NODES:
-                self.notify("INFO", f"'{ctx['clip_name']}' aktif ({ctx['node_count']}/12N). Klik 'Terapkan 12-Node' di Tab Setup.")
+                self.notify("INFO", f"'{ctx['clip_name']}' aktif. Klik 'Pasang 12-Node + CST Berlabel' untuk mulai grading.")
             else:
-                self.notify("SUCCESS", f"'{ctx['clip_name']}' siap (12/12 Node tersinkron).")
+                self.notify("SUCCESS", f"'{ctx['clip_name']}' siap (12 Node Berlabel + CST aktif).")
         return clip
 
-    def _ensure_active_clip_before_edit(self):
+    def _ensure_active_clip_before_edit(self, auto_init_12nodes=False):
         ctx = self.bridge.inspect_media_context()
         auto_on = bool(self.itm["ChkAutoSync"].Checked)
-
-        if auto_on and (ctx["clip"] is None or ctx["mode"] == "PHOTO_ALBUM_PENDING"):
-            if ctx["album_photo_items"] or ctx["selected_mp_items"] or ctx.get("folder_video_items"):
-                ok, _, _ = self.bridge.sync_media_target(self._selected_sync_target_mode(), switch_page=True)
-                if ok:
-                    ctx = self.bridge.inspect_media_context()
 
         clip = ctx["clip"]
         if not clip:
             self._update_header_badges(ctx)
-            self.notify("ERROR", "Belum ada klip/foto aktif. Pilih Photo Album atau Video Timeline di atas lalu klik Sync.")
+            self.notify("ERROR", "Pilih Photo Album atau Timeline di atas lalu klik '+ Photo Album' atau '+ Timeline' terlebih dahulu.")
             return None, None, None
 
         if auto_on and ctx["clip_uid"] != self._active_clip_uid and self._active_clip_uid != "no_clip":
             self._active_clip_uid = ctx["clip_uid"]
             self.state = self.bridge.load_clip_state(clip)
+            self._reset_before_after_ui_button()
+            self.itm["BtnRestoreCopy"].Enabled = (self._active_clip_uid in self._pre_copy_backups)
         else:
             self._active_clip_uid = ctx["clip_uid"]
+
+        if self._before_preview_active:
+            self._reset_before_after_ui_button()
+            self.bridge.set_before_after_bypass(clip, self.state, bypass_grade=False)
+
+        if auto_init_12nodes:
+            graph = clip.GetNodeGraph() if hasattr(clip, "GetNodeGraph") else None
+            ncount = int(graph.GetNumNodes() or 0) if (graph and hasattr(graph, "GetNumNodes")) else 0
+            if ncount < TOTAL_PIPELINE_NODES:
+                ok_m, _, _ = self.bridge.apply_or_initialize_12node_master(
+                    self.itm["CmbTemplate"].CurrentText,
+                    self.itm["CmbCamera"].CurrentText,
+                    self.state,
+                    auto_sync_album=False,
+                    apply_template_fx_defaults=False,
+                )
+                if ok_m:
+                    ctx = self.bridge.inspect_media_context()
 
         self._update_header_badges(ctx)
         container = ctx["photo_album"] if (ctx.get("page") == "photo" and ctx.get("photo_album")) else ctx["timeline"]
         return ctx["project"], (container or ctx["timeline"]), clip
+
+    def _update_active_lut_banner(self):
+        lut_val = self.state.get("lut_rel_path", "")
+        if not lut_val:
+            self.itm["LblActiveLut"].Text = "LUT Aktif: (Belum dipasang)"
+            return
+        matched = self.catalog.find_by_resolve_lut_value(lut_val)
+        if matched:
+            self.itm["LblActiveLut"].Text = f"LUT Aktif: {self._truncate_text(matched['cutflow_name'], 26)}"
+            if matched["category"] in self._cat_keys:
+                cat_i = self._cat_keys.index(matched["category"])
+                if self.itm["CmbLutCat"].CurrentIndex != cat_i:
+                    self.itm["CmbLutCat"].CurrentIndex = cat_i
+                    self._populate_lut_items_for_category(matched["category"])
+                names = [e["cutflow_name"] for e in self._current_cat_luts]
+                if matched["cutflow_name"] in names:
+                    self.itm["CmbLutItem"].CurrentIndex = names.index(matched["cutflow_name"])
+        else:
+            stem = os.path.splitext(os.path.basename(lut_val))[0]
+            self.itm["LblActiveLut"].Text = f"LUT Aktif: {self._truncate_text(stem, 26)}"
 
     def _push_state_to_ui(self):
         self._updating_ui = True
         try:
             itm = self.itm
             s = self.state
+
+            # Align Camera & Output dropdowns to clip's saved profile
+            cam_lbl = resolve_camera_label(s.get("camera_profile"))
+            cam_keys = list(CAMERA_INPUT_PROFILES.keys())
+            if cam_lbl in cam_keys:
+                itm["CmbCamera"].CurrentIndex = cam_keys.index(cam_lbl)
+
+            tmpl_lbl = resolve_template_label(s.get("template_id"))
+            tmpl_keys = list(MASTER_TEMPLATES.keys())
+            if tmpl_lbl in tmpl_keys:
+                itm["CmbTemplate"].CurrentIndex = tmpl_keys.index(tmpl_lbl)
+
             ui_map = [
                 ("temp", "SldTemp", "EdtTemp"),
                 ("tint", "SldTint", "EdtTint"),
                 ("exposure", "SldExp", "EdtExp"),
                 ("offset", "SldOff", "EdtOff"),
                 ("contrast", "SldCon", "EdtCon"),
-                ("pivot", "SldPiv", "EdtPiv"),
                 ("saturation", "SldSat", "EdtSat"),
                 ("highlights", "SldHi", "EdtHi"),
                 ("shadows", "SldSh", "EdtSh"),
@@ -4781,6 +7060,8 @@ class CutFlowPanelApp:
             itm["ChkLockHSL"].Checked = bool(s.get("lock_hsl", False))
             itm["ChkLockTone"].Checked = bool(s.get("lock_tone", False))
             itm["ChkLockLut"].Checked = bool(s.get("lock_lut", False))
+
+            self._update_active_lut_banner()
         finally:
             self._updating_ui = False
 
@@ -4799,65 +7080,57 @@ class CutFlowPanelApp:
             self.itm[edt_id].Text = spec["fmt"].format(v)
 
     # --------------------------------------------------------------------------
-    # Live Parameter Application Dispatcher
+    # Live Parameter Application Dispatcher (Auto-Inits 12-Node & Auto-Applies HSL!)
     # --------------------------------------------------------------------------
     def _apply_param_to_resolve(self, key, new_val):
-        project, _, clip = self._ensure_active_clip_before_edit()
+        project, _, clip = self._ensure_active_clip_before_edit(auto_init_12nodes=True)
         if not clip:
             return
 
         if key in ("hsl_hue", "hsl_sat", "hsl_lum"):
+            if self.state.get("lock_hsl"):
+                self.notify("WARNING", "Node HSL COLOR sedang dikunci. Lepas centang Kunci terlebih dahulu.")
+                self._push_state_to_ui()
+                return
             ch_key = self._selected_hsl_channel_key()
             if "hsl" not in self.state or not isinstance(self.state["hsl"], dict):
                 self.state["hsl"] = make_default_hsl_dict()
             sub = {"hsl_hue": "h", "hsl_sat": "s", "hsl_lum": "l"}[key]
             self.state["hsl"].setdefault(ch_key, {"h": 0.0, "s": 0.0, "l": 0.0})[sub] = new_val
             self._push_state_to_ui()
+            self.bridge.apply_node09_hsl(clip, self.state, project=project)
             self.bridge.save_clip_state(clip, self.state)
             return
 
         self.state[key] = new_val
         self._push_state_to_ui()
 
-        graph = clip.GetNodeGraph() if hasattr(clip, "GetNodeGraph") else None
-        ncount = int(graph.GetNumNodes() or 0) if (graph and hasattr(graph, "GetNumNodes")) else 0
-
-        required_node = {
-            "temp": 3, "tint": 3,
-            "exposure": 4, "offset": 4,
-            "contrast": 5, "pivot": 5,
-            "saturation": 6,
-            "skin_prot": 9,
-            "highlights": 10, "shadows": 10, "whites": 10, "blacks": 10, "vibrance": 10,
-        }.get(key, 3)
-
-        if ncount < required_node:
-            self.notify("WARNING", f"Klip baru {ncount}/12N. Klik 'Terapkan 12-Node' di Tab Setup terlebih dahulu.")
-            return
-
         if key in ("temp", "tint"):
             if self.state.get("lock_wb"):
-                self.notify("WARNING", "Node 03 (WB) dikunci. Lepas centang N03 terlebih dahulu.")
+                self.notify("WARNING", "Node WHITE BALANCE dikunci. Lepas centang WB terlebih dahulu.")
                 return
             self.bridge.apply_node03_wb(clip, self.state)
         elif key in ("exposure", "offset"):
             if self.state.get("lock_exp"):
-                self.notify("WARNING", "Node 04 (Exposure) dikunci. Lepas centang N04 terlebih dahulu.")
+                self.notify("WARNING", "Node EXPOSURE dikunci. Lepas centang Exp terlebih dahulu.")
                 return
             self.bridge.apply_node04_exposure(clip, self.state)
         elif key in ("contrast", "pivot"):
             if self.state.get("lock_con"):
-                self.notify("WARNING", "Node 05 (Contrast) dikunci. Lepas centang N05 terlebih dahulu.")
+                self.notify("WARNING", "Node CONTRAST dikunci. Lepas centang Con terlebih dahulu.")
                 return
             self.bridge.apply_node05_contrast(clip, self.state)
         elif key == "saturation":
             if self.state.get("lock_sat"):
-                self.notify("WARNING", "Node 06 (Saturation) dikunci. Lepas centang N06 terlebih dahulu.")
+                self.notify("WARNING", "Node SATURATION dikunci. Lepas centang Sat terlebih dahulu.")
                 return
             self.bridge.apply_node06_saturation(clip, self.state)
+        elif key == "skin_prot":
+            if not self.state.get("lock_hsl"):
+                self.bridge.apply_node09_hsl(clip, self.state, project=project)
         elif key in ("highlights", "shadows", "whites", "blacks", "vibrance"):
             if self.state.get("lock_tone"):
-                self.notify("WARNING", "Node 10 (Tone) dikunci. Lepas centang Kunci N10 terlebih dahulu.")
+                self.notify("WARNING", "Node TONE dikunci. Lepas centang Kunci terlebih dahulu.")
                 return
             self.bridge.apply_node10_tone_live_cdl(clip, self.state)
 
@@ -4889,27 +7162,67 @@ class CutFlowPanelApp:
 
         val = max(spec["min"], min(spec["max"], parsed))
         self._apply_param_to_resolve(key, val)
-        self.notify("INFO", f"{key} diatur ke {spec['fmt'].format(val)}.")
+        self.notify("INFO", f"Parameter diatur ke {spec['fmt'].format(val)}.")
 
     def _on_param_reset(self, key, sld_id, edt_id):
         spec = PARAM_SPECS[key]
         self._apply_param_to_resolve(key, spec["default"])
-        self.notify("INFO", f"{key} di-reset ke {spec['fmt'].format(spec['default'])}.")
+        self.notify("INFO", f"Parameter dikembalikan ke {spec['fmt'].format(spec['default'])}.")
 
     # --------------------------------------------------------------------------
     # Action Event Handlers
     # --------------------------------------------------------------------------
     def on_sync_media(self, ev):
         mode = self._selected_sync_target_mode()
-        self.notify("INFO", "Menyinkronkan media...")
-        # If user explicitly syncs Photo Album, auto-align Template dropdown to 02 Photo Album sRGB
-        if mode == "photo_album" and self.itm["CmbTemplate"].CurrentIndex == 0:
+        typed_name = self.itm["EdtAlbumName"].Text.strip()
+
+        if mode == "photo_album":
+            # Auto-align Output CST to Photo Album (Foto sRGB) & Camera to Foto Kamera / HP (sRGB) when still default
             self._updating_ui = True
-            self.itm["CmbTemplate"].CurrentIndex = 1
-            self._updating_ui = False
-        ok, msg, _ = self.bridge.sync_media_target(mode, switch_page=True)
+            try:
+                tmpl_keys = list(MASTER_TEMPLATES.keys())
+                if "Photo Album (Foto sRGB)" in tmpl_keys and self.itm["CmbTemplate"].CurrentIndex == 0:
+                    self.itm["CmbTemplate"].CurrentIndex = tmpl_keys.index("Photo Album (Foto sRGB)")
+                cam_keys = list(CAMERA_INPUT_PROFILES.keys())
+                if "Foto Kamera / HP (sRGB)" in cam_keys and self.itm["CmbCamera"].CurrentIndex == 0:
+                    self.itm["CmbCamera"].CurrentIndex = cam_keys.index("Foto Kamera / HP (sRGB)")
+            finally:
+                self._updating_ui = False
+
+            ok, msg, _ = self.bridge.create_photo_album_from_imported(
+                album_name=typed_name,
+                add_to_existing=True,
+                require_selection=False,
+                switch_page=True,
+            )
+        else:
+            ok, msg, _ = self.bridge.create_or_sync_video_timeline(
+                timeline_name=typed_name,
+                switch_page=True,
+            )
+
+        self._user_typed_album_name = False
         self.refresh_target_context(initial=False, silent=True)
         self.notify("SUCCESS" if ok else "ERROR", msg)
+
+    def on_toggle_before_after(self, ev):
+        _, _, clip = self.bridge.get_project_timeline_clip()
+        if not clip:
+            self.notify("WARNING", "Buka foto atau klip terlebih dahulu untuk membandingkan Before / After.")
+            return
+        self._before_preview_active = not self._before_preview_active
+        ok = self.bridge.set_before_after_bypass(clip, self.state, bypass_grade=self._before_preview_active)
+        if not ok:
+            self._reset_before_after_ui_button()
+            self.notify("WARNING", "Pasang 12-Node terlebih dahulu untuk melihat Before / After.")
+            return
+        if self._before_preview_active:
+            self.itm["BtnBeforeAfter"].Text = "BEFORE (Asli)"
+            self.itm["BtnBeforeAfter"].StyleSheet = BTN_ACTIVE_TOGGLE_QSS
+            self.notify("INFO", "BEFORE: Menampilkan gambar asli kamera (CST IN & CST OUT tetap aktif). Klik lagi untuk kembali.")
+        else:
+            self._reset_before_after_ui_button()
+            self.notify("SUCCESS", "AFTER: Seluruh hasil grading CutFlow kembali aktif.")
 
     def on_toggle_60fps(self, ev):
         _, container, _ = self.bridge.get_project_timeline_clip()
@@ -4922,27 +7235,32 @@ class CutFlowPanelApp:
         if self._perf_60fps_active:
             self.itm["BtnToggle60fps"].Text = "60fps: ON"
             self.itm["BtnToggle60fps"].StyleSheet = BTN_ACTIVE_TOGGLE_QSS
-            self.notify("INFO", f"60fps Aktif: NR, Halation & Glow di-bypass pada {n} klip/foto.")
+            self.notify("INFO", f"Mode Ringan 60fps Aktif: Denoise, Halation & Glow dimatikan sementara pada {n} foto/klip.")
         else:
             self.itm["BtnToggle60fps"].Text = "60fps: OFF"
             self.itm["BtnToggle60fps"].StyleSheet = BTN_SURFACE_QSS
-            self.notify("SUCCESS", f"Mode Render: Efek NR, Halation & Glow dipulihkan pada {n} klip/foto.")
+            self.notify("SUCCESS", f"Efek Film (Denoise, Halation & Glow) dipulihkan pada {n} foto/klip.")
 
-    def on_capture_drx(self, ev):
-        project, timeline, clip = self._ensure_active_clip_before_edit()
+    def on_camera_or_template_changed(self, ev=None):
+        """Live CST update when user switches Camera or Output profile on an already-initialized 12-node clip."""
+        if self._updating_ui:
+            return
+        _, _, clip = self.bridge.get_project_timeline_clip()
         if not clip:
             return
-        self.bridge.apply_all_unlocked_nodes(
-            clip,
-            self.state,
-            template_label=self.itm["CmbTemplate"].CurrentText,
-            camera_label=self.itm["CmbCamera"].CurrentText,
-            project=project,
-        )
-        ok, msg = self.bridge.capture_12node_base_to_all_templates(project, timeline, clip)
-        self._refresh_drx_button_label()
-        self.run_diagnostics()
-        self.notify("SUCCESS" if ok else "WARNING", msg)
+        graph = clip.GetNodeGraph() if hasattr(clip, "GetNodeGraph") else None
+        ncount = int(graph.GetNumNodes() or 0) if (graph and hasattr(graph, "GetNumNodes")) else 0
+        if ncount >= TOTAL_PIPELINE_NODES:
+            ok, level, msg = self.bridge.apply_or_initialize_12node_master(
+                self.itm["CmbTemplate"].CurrentText,
+                self.itm["CmbCamera"].CurrentText,
+                self.state,
+                auto_sync_album=False,
+                apply_template_fx_defaults=True,
+            )
+            self._push_state_to_ui()
+            self.run_diagnostics()
+            self.notify(level, msg)
 
     def on_apply_master(self, ev):
         ok, level, msg = self.bridge.apply_or_initialize_12node_master(
@@ -4951,69 +7269,56 @@ class CutFlowPanelApp:
             self.state,
             auto_sync_album=bool(self.itm["ChkAutoSync"].Checked),
             sync_target_mode=self._selected_sync_target_mode(),
+            album_name=self.itm["EdtAlbumName"].Text.strip(),
+            apply_template_fx_defaults=True,
         )
-        self._refresh_drx_button_label()
         self.refresh_target_context(initial=False, silent=True)
         self.notify(level, msg)
 
     def on_bake_tone_node10(self, ev):
-        project, _, clip = self._ensure_active_clip_before_edit()
+        project, _, clip = self._ensure_active_clip_before_edit(auto_init_12nodes=True)
         if not clip:
             return
         if self.state.get("lock_tone"):
-            self.notify("WARNING", "Node 10 sedang dikunci.")
+            self.notify("WARNING", "Node TONE sedang dikunci.")
             return
         ok = self.bridge.bake_and_apply_node10_precision_lut(clip, self.state, project=project)
         self.bridge.save_clip_state(clip, self.state)
         self.notify(
             "SUCCESS" if ok else "ERROR",
-            "Kurva 4-Zona DWG dipasang ke Node 10." if ok else "Gagal memasang kurva Node 10 (pastikan 12-Node siap).",
+            "Pemisahan 4-Zona halus dipasang ke Node 10 (TONE)." if ok else "Gagal menghaluskan kurva Node 10.",
         )
 
     def on_reset_tone(self, ev):
-        project, _, clip = self._ensure_active_clip_before_edit()
+        project, _, clip = self._ensure_active_clip_before_edit(auto_init_12nodes=True)
         if not clip:
             return
         if self.state.get("lock_tone"):
-            self.notify("WARNING", "Node 10 sedang dikunci.")
+            self.notify("WARNING", "Node TONE sedang dikunci.")
             return
         for k in ("highlights", "shadows", "whites", "blacks", "vibrance"):
             self.state[k] = 0.0
         self._push_state_to_ui()
         self.bridge.bake_and_apply_node10_precision_lut(clip, self.state, project=project)
         self.bridge.save_clip_state(clip, self.state)
-        self.notify("INFO", "Node 10 Tone di-reset ke netral.")
-
-    def on_apply_hsl_node09(self, ev):
-        project, _, clip = self._ensure_active_clip_before_edit()
-        if not clip:
-            return
-        if self.state.get("lock_hsl"):
-            self.notify("WARNING", "Node 09 sedang dikunci.")
-            return
-        ok = self.bridge.apply_node09_hsl(clip, self.state, project=project)
-        self.bridge.save_clip_state(clip, self.state)
-        self.notify(
-            "SUCCESS" if ok else "ERROR",
-            "8-Channel HSL diterapkan ke Node 09." if ok else "Gagal menerapkan HSL (pastikan 12-Node siap).",
-        )
+        self.notify("INFO", "Slider Tone Cahaya dikembalikan ke 0.")
 
     def on_reset_all_hsl(self, ev):
-        project, _, clip = self._ensure_active_clip_before_edit()
+        project, _, clip = self._ensure_active_clip_before_edit(auto_init_12nodes=True)
         if not clip:
             return
         if self.state.get("lock_hsl"):
-            self.notify("WARNING", "Node 09 sedang dikunci.")
+            self.notify("WARNING", "Node HSL COLOR sedang dikunci.")
             return
         self.state["hsl"] = make_default_hsl_dict()
         self.state["skin_prot"] = 50.0
         self._push_state_to_ui()
         self.bridge.apply_node09_hsl(clip, self.state, project=project)
         self.bridge.save_clip_state(clip, self.state)
-        self.notify("INFO", "8 kanal HSL di Node 09 di-reset ke netral.")
+        self.notify("INFO", "Seluruh 8 warna di Node 09 (HSL COLOR) dikembalikan ke netral.")
 
     def on_reset_primary(self, ev):
-        project, _, clip = self._ensure_active_clip_before_edit()
+        _, _, clip = self._ensure_active_clip_before_edit(auto_init_12nodes=True)
         defaults = make_default_clip_state()
         if not self.state.get("lock_wb"):
             self.state["temp"] = defaults["temp"]
@@ -5033,7 +7338,7 @@ class CutFlowPanelApp:
             self.bridge.apply_node05_contrast(clip, self.state)
             self.bridge.apply_node06_saturation(clip, self.state)
             self.bridge.save_clip_state(clip, self.state)
-        self.notify("INFO", "Parameter Primary (N03-N06) yang tidak dikunci telah di-reset.")
+        self.notify("INFO", "Pengaturan Dasar (WB, Exposure, Contrast, Saturation) dikembalikan ke netral.")
 
     def on_pick_reference(self, ev):
         path = self.fusion.RequestFile(
@@ -5045,9 +7350,9 @@ class CutFlowPanelApp:
             self.selected_ref_path = str(path)
             base = os.path.basename(self.selected_ref_path)
             self.itm["LblRefName"].StyleSheet = "color: #6EE7B7; font-size: 11px; font-weight: bold;"
-            self.itm["LblRefName"].Text = self._truncate_text(base, 28)
+            self.itm["LblRefName"].Text = self._truncate_text(base, 26)
             self.itm["LblRefName"].ToolTip = self.selected_ref_path
-            self.notify("INFO", f"Referensi '{base}' siap. Klik 'Analisis & Copy Warna ke 12-Node'.")
+            self.notify("INFO", f"Referensi '{base}' siap. Klik 'Copy Warna Referensi'.")
 
     def _update_top_match_buttons(self, matches):
         self._top_lut_matches = list(matches or [])
@@ -5055,22 +7360,22 @@ class CutFlowPanelApp:
         for idx, bid in enumerate(btn_ids):
             if idx < len(self._top_lut_matches):
                 m = self._top_lut_matches[idx]
-                short = self._truncate_text(m["display_name"], 11)
-                self.itm[bid].Text = f"{idx + 1}: {short}"
-                self.itm[bid].ToolTip = f"Terapkan {m['filename']} ({m['category']}) ke Node 12"
+                short = self._truncate_text(m["short_name"], 11)
+                self.itm[bid].Text = f"#{idx + 1} {short}"
+                self.itm[bid].ToolTip = f"Pasang {m['cutflow_name']} ({m['category_label']}) ke Node 12"
                 self.itm[bid].Enabled = True
             else:
-                self.itm[bid].Text = f"{idx + 1}: -"
+                self.itm[bid].Text = f"#{idx + 1} -"
                 self.itm[bid].Enabled = False
 
     def on_apply_top_match(self, match_idx):
         if match_idx >= len(self._top_lut_matches):
             return
-        project, _, clip = self._ensure_active_clip_before_edit()
+        project, _, clip = self._ensure_active_clip_before_edit(auto_init_12nodes=True)
         if not clip:
             return
         if self.state.get("lock_lut"):
-            self.notify("WARNING", "Node 12 sedang dikunci.")
+            self.notify("WARNING", "Node 12 CREATIVE LUT sedang dikunci.")
             return
         target = self._top_lut_matches[match_idx]
         self.state["lut_category"] = target["category"]
@@ -5081,53 +7386,43 @@ class CutFlowPanelApp:
         self.bridge.apply_node_toggles(clip, self.state)
         if self.bridge.apply_node12_lut(clip, target["abs_path"], self.state, project=project):
             self.bridge.save_clip_state(clip, self.state)
-            self.notify("SUCCESS", f"Match #{match_idx + 1} '{target['display_name']}' aktif di Node 12.")
+            self._push_state_to_ui()
+            self.notify("SUCCESS", f"Rekomendasi #{match_idx + 1} '{target['cutflow_name']}' terpasang di Node 12.")
         else:
             self.notify("ERROR", "Gagal memasang LUT ke Node 12.")
 
     def on_run_copy_preset(self, ev):
         if not HAS_IMAGE_DEPS:
-            self.notify("ERROR", f"Library numpy & pillow belum terpasang di {sys.executable}. Cek Tab Batch.")
+            self.notify("ERROR", f"Library numpy & pillow belum terpasang di {sys.executable}.")
             return
         if not self.selected_ref_path or not os.path.exists(self.selected_ref_path):
-            self.notify("ERROR", "Pilih file foto referensi (JPG/PNG) terlebih dahulu.")
+            self.notify("ERROR", "Klik 'Pilih Referensi...' lalu pilih gambar JPG/PNG terlebih dahulu.")
             return
 
-        project, _, clip = self._ensure_active_clip_before_edit()
+        project, _, clip = self._ensure_active_clip_before_edit(auto_init_12nodes=True)
         if not project or not clip:
             return
 
-        graph = clip.GetNodeGraph() if hasattr(clip, "GetNodeGraph") else None
-        ncount = int(graph.GetNumNodes() or 0) if (graph and hasattr(graph, "GetNumNodes")) else 0
-        if ncount < TOTAL_PIPELINE_NODES:
-            ok_m, lvl_m, msg_m = self.bridge.apply_or_initialize_12node_master(
-                self.itm["CmbTemplate"].CurrentText,
-                self.itm["CmbCamera"].CurrentText,
-                self.state,
-                auto_sync_album=bool(self.itm["ChkAutoSync"].Checked),
-                sync_target_mode=self._selected_sync_target_mode(),
-            )
-            if not ok_m:
-                self.notify(lvl_m, msg_m)
-                return
+        clip_uid = self.bridge.get_clip_uid(clip)
+        if clip_uid not in self._pre_copy_backups:
+            self._pre_copy_backups[clip_uid] = copy.deepcopy(self.state)
 
-        self.notify("INFO", "Memotret frame dasar bersih & menganalisis warna referensi...")
-        uid = sanitize_filename(self.bridge.get_clip_uid(clip), 20)
-        src_still = os.path.join(TEMP_DIR, f"src_base_{uid}.png")
+        self.notify("INFO", "Menganalisis referensi warna & menyusun resep 12-Node...")
+        uid_slug = sanitize_filename(clip_uid, 18)
+        src_still = os.path.join(TEMP_DIR, f"src_base_{uid_slug}.png")
         if not self.bridge.export_clean_source_still(project, clip, src_still):
-            self.notify("ERROR", "Gagal memotret frame sumber. Buka klip di Color Page lalu coba lagi.")
+            self.notify("ERROR", "Gagal membaca gambar sumber. Buka foto/klip di Color Page lalu coba lagi.")
             return
 
         strength = max(0.10, min(1.00, self.itm["SldCopyStr"].Value / 100.0))
         protect_skin = bool(self.itm["ChkCopySkin"].Checked)
-        lut_mode_idx = int(self.itm["CmbCopyLutMode"].CurrentIndex)
+        lut_mode_idx = int(self.itm["CmbCopyLutMode"].CurrentIndex)  # 0 = Full Residual, 1 = Match CutFlow LUT
         tmpl_info = resolve_template_info(self.itm["CmbTemplate"].CurrentText)
         is_srgb_out = tmpl_info["id"] == "photo_album_srgb"
 
-        residual_cube = None
-        if lut_mode_idx == 0:
-            out_dir = self._writable_copy_lut_dir()
-            residual_cube = os.path.join(out_dir, f"CutFlow_Copy_{uid}.cube")
+        ref_stem = os.path.splitext(os.path.basename(self.selected_ref_path))[0]
+        residual_fname = format_cutflow_lut_filename(f"Copy_{ref_stem}_{uid_slug}")
+        residual_cube = os.path.join(self._writable_copy_lut_dir(), residual_fname) if lut_mode_idx == 0 else None
 
         try:
             res = decompose_reference_to_12nodes(
@@ -5141,7 +7436,7 @@ class CutFlowPanelApp:
                 out_srgb=is_srgb_out,
             )
         except Exception as exc:
-            self.notify("ERROR", f"Analisis Copy Preset gagal: {exc}")
+            self.notify("ERROR", f"Analisis Copy Warna gagal: {exc}")
             return
 
         params = res["params"]
@@ -5181,8 +7476,6 @@ class CutFlowPanelApp:
                 self.state["lut_category"] = best["category"]
                 self.state["lut_on"] = True
                 self.bridge.apply_node12_lut(clip, best["abs_path"], self.state, project=project)
-            elif lut_mode_idx == 2:
-                self.bridge.apply_node12_lut(clip, "", self.state, project=project)
 
         self.bridge.apply_all_unlocked_nodes(
             clip,
@@ -5192,55 +7485,111 @@ class CutFlowPanelApp:
             project=project,
         )
         self.bridge.save_clip_state(clip, self.state)
+        self.itm["BtnRestoreCopy"].Enabled = True
+        self.itm["LblCopyRecipe"].Text = f"Resep: {res.get('recipe_summary', '')}"
         self._push_state_to_ui()
-        self.notify(
-            "SUCCESS",
-            f"Copy Preset selesai: WB {self.state['temp']:+.0f}K, Exp {self.state['exposure']:+.2f}EV, "
-            f"Con {self.state['contrast']:.2f}, Sat {self.state['saturation']:.1f}.",
+        self.run_diagnostics()
+        self.notify("SUCCESS", "Copy Warna selesai! Cek Before/After di atas atau tweak slider di Tab Dasar & Warna.")
+
+    def on_restore_pre_copy(self, ev):
+        project, _, clip = self._ensure_active_clip_before_edit(auto_init_12nodes=False)
+        if not clip:
+            return
+        clip_uid = self.bridge.get_clip_uid(clip)
+        backup = self._pre_copy_backups.pop(clip_uid, None)
+        if not backup:
+            self.notify("INFO", "Tidak ada riwayat sebelum Copy Warna pada foto/klip ini.")
+            self.itm["BtnRestoreCopy"].Enabled = False
+            return
+
+        self.state = copy.deepcopy(backup)
+        if not self.state.get("lut_rel_path"):
+            self.bridge.apply_node12_lut(clip, "", self.state, project=project)
+        self.bridge.apply_all_unlocked_nodes(
+            clip,
+            self.state,
+            template_label=resolve_template_label(self.state.get("template_id")),
+            camera_label=resolve_camera_label(self.state.get("camera_profile")),
+            project=project,
         )
+        self.bridge.save_clip_state(clip, self.state)
+        self.itm["BtnRestoreCopy"].Enabled = False
+        self.itm["LblCopyRecipe"].Text = "Warna awal sebelum Copy Warna telah dipulihkan."
+        self._push_state_to_ui()
+        self.notify("INFO", "Restore berhasil: warna sebelum Copy Warna telah dikembalikan.")
 
     def _writable_copy_lut_dir(self):
         try:
             os.makedirs(INSTALLED_CUTFLOW_COPY_DIR, exist_ok=True)
             probe = os.path.join(INSTALLED_CUTFLOW_COPY_DIR, ".write_test")
-            with open(probe, "w") as f:
+            with open(probe, "w", encoding="utf-8") as f:
                 f.write("ok")
             os.remove(probe)
             return INSTALLED_CUTFLOW_COPY_DIR
         except Exception:
             return TEMP_DIR
 
+    def _resolve_active_node12_abs_cube(self):
+        lut_val = self.state.get("lut_rel_path", "")
+        if not lut_val:
+            return ""
+        if os.path.isabs(lut_val) and os.path.isfile(lut_val):
+            return lut_val
+        matched = self.catalog.find_by_resolve_lut_value(lut_val)
+        if matched and os.path.isfile(matched["abs_path"]):
+            return matched["abs_path"]
+        return ""
+
     def on_save_perm_lut(self, ev):
         project, _, _ = self.bridge.get_project_timeline_clip()
-        name = self.itm["EdtPermLutName"].Text.strip()
-        if not name:
-            self.notify("WARNING", "Ketik nama file LUT baru terlebih dahulu.")
+        raw_name = self.itm["EdtPermLutName"].Text.strip()
+        if not raw_name:
+            self.notify("WARNING", "Ketik nama LUT terlebih dahulu (otomatis menjadi CutFlow_NamaAnda.cube).")
             return
-        ok, msg = self.bridge.save_permanent_lut(project, self.last_residual_lut, name)
+
+        src_cube_to_save = ""
+        # Bake full active grade (Primary + HSL + Tone + active Node 12 LUT) into a reusable CutFlow_xxxxxx.cube!
+        if HAS_IMAGE_DEPS:
+            tmpl_info = resolve_template_info(self.itm["CmbTemplate"].CurrentText)
+            active_n12_abs = self._resolve_active_node12_abs_cube() or (
+                self.last_residual_lut if os.path.isfile(self.last_residual_lut) else ""
+            )
+            tmp_baked = os.path.join(TEMP_DIR, format_cutflow_lut_filename(raw_name))
+            baked = bake_full_grade_to_cutflow_cube(
+                tmp_baked,
+                self.state,
+                node12_cube_path=active_n12_abs,
+                lut_size=33,
+                out_srgb=(tmpl_info["id"] == "photo_album_srgb"),
+            )
+            if baked and os.path.isfile(baked):
+                src_cube_to_save = baked
+
+        if not src_cube_to_save:
+            src_cube_to_save = self.last_residual_lut or self._resolve_active_node12_abs_cube()
+
+        ok, msg = self.bridge.save_permanent_lut(project, src_cube_to_save, raw_name)
+        if ok:
+            self.itm["EdtPermLutName"].Text = ""
+            self._reload_lut_categories_combo(keep_category="14_Custom_CutFlow")
         self.notify("SUCCESS" if ok else "ERROR", msg)
 
     def on_apply_selected_lut(self, ev=None):
         if self._updating_ui:
             return
-        project, _, clip = self._ensure_active_clip_before_edit()
+        project, _, clip = self._ensure_active_clip_before_edit(auto_init_12nodes=True)
         if not clip:
             return
         if self.state.get("lock_lut"):
-            self.notify("WARNING", "Node 12 sedang dikunci.")
-            return
-
-        graph = clip.GetNodeGraph() if hasattr(clip, "GetNodeGraph") else None
-        ncount = int(graph.GetNumNodes() or 0) if (graph and hasattr(graph, "GetNumNodes")) else 0
-        if ncount < TOTAL_PIPELINE_NODES:
-            self.notify("ERROR", f"Klip baru {ncount}/12N. Klik 'Terapkan 12-Node' di Tab Setup terlebih dahulu.")
+            self.notify("WARNING", "Node 12 CREATIVE LUT sedang dikunci.")
             return
 
         cat = self._selected_lut_category_key()
-        fname = self.itm["CmbLutItem"].CurrentText
+        sel_name = self.itm["CmbLutItem"].CurrentText
         entries = self.catalog.get_luts_in_category(cat)
-        target = next((e for e in entries if e["filename"] == fname), None)
+        target = next((e for e in entries if e["cutflow_name"] == sel_name or e["filename"] == sel_name), None)
         if not target:
-            self.notify("ERROR", "File LUT tidak ditemukan di katalog.")
+            self.notify("ERROR", "Pilih LUT dari daftar terlebih dahulu.")
             return
 
         self.state["lut_category"] = cat
@@ -5252,59 +7601,42 @@ class CutFlowPanelApp:
 
         if self.bridge.apply_node12_lut(clip, target["abs_path"], self.state, project=project):
             self.bridge.save_clip_state(clip, self.state)
-            self.notify("SUCCESS", f"LUT '{target['display_name']}' aktif di Node 12.")
+            self._updating_ui = True
+            self.itm["LblActiveLut"].Text = f"LUT Aktif: {self._truncate_text(target['cutflow_name'], 26)}"
+            self._updating_ui = False
+            self.notify("SUCCESS", f"'{target['cutflow_name']}' terpasang di Node 12 (CREATIVE LUT).")
         else:
-            self.notify("ERROR", "Gagal memasang LUT. Klik Update Lists di Project Settings -> Lookup Tables.")
+            self.notify("ERROR", "Gagal memasang LUT. Buka Project Settings -> Color Management -> Update Lists.")
 
     def _step_lut(self, delta):
         count = len(self._current_cat_luts)
         if count <= 0:
             return
-        idx = (self.itm["CmbLutItem"].CurrentIndex + delta) % count
-        self.itm["CmbLutItem"].CurrentIndex = idx
+        self._updating_ui = True
+        try:
+            idx = (self.itm["CmbLutItem"].CurrentIndex + delta) % count
+            self.itm["CmbLutItem"].CurrentIndex = idx
+        finally:
+            self._updating_ui = False
         self.on_apply_selected_lut()
 
-    def on_read_back_node12(self, ev):
-        _, _, clip = self._ensure_active_clip_before_edit()
-        if not clip:
-            return
-        val = self.bridge.read_node_lut(clip, 12)
-        if not val:
-            self.notify("INFO", "Node 12 saat ini kosong (tanpa LUT).")
-            return
-        matched = self.catalog.find_by_resolve_lut_value(val)
-        if matched:
-            cats = self.catalog.get_category_names()
-            if matched["category"] in cats:
-                self._updating_ui = True
-                self.itm["CmbLutCat"].CurrentIndex = cats.index(matched["category"])
-                self._updating_ui = False
-                self._populate_lut_items_for_category(matched["category"])
-                items = [e["filename"] for e in self.catalog.get_luts_in_category(matched["category"])]
-                if matched["filename"] in items:
-                    self._updating_ui = True
-                    self.itm["CmbLutItem"].CurrentIndex = items.index(matched["filename"])
-                    self._updating_ui = False
-            self.notify("SUCCESS", f"Node 12 aktif: {matched['filename']}.")
-        else:
-            self.notify("INFO", f"Node 12 memakai LUT: {os.path.basename(val)}")
-
     def on_clear_node12(self, ev):
-        project, _, clip = self._ensure_active_clip_before_edit()
+        project, _, clip = self._ensure_active_clip_before_edit(auto_init_12nodes=False)
         if not clip:
             return
         if self.state.get("lock_lut"):
-            self.notify("WARNING", "Node 12 sedang dikunci.")
+            self.notify("WARNING", "Node 12 CREATIVE LUT sedang dikunci.")
             return
         self.bridge.apply_node12_lut(clip, "", self.state, project=project)
         self.state["lut_rel_path"] = ""
         self.bridge.save_clip_state(clip, self.state)
-        self.notify("INFO", "LUT Node 12 dilepas.")
+        self._update_active_lut_banner()
+        self.notify("INFO", "LUT pada Node 12 (CREATIVE LUT) dilepas.")
 
     def on_toggle_checks(self, ev):
         if self._updating_ui:
             return
-        project, _, clip = self._ensure_active_clip_before_edit()
+        project, _, clip = self._ensure_active_clip_before_edit(auto_init_12nodes=True)
         if not clip:
             return
         self.state["nr_on"] = bool(self.itm["ChkNR"].Checked)
@@ -5314,10 +7646,10 @@ class CutFlowPanelApp:
         self.state["tone_on"] = bool(self.itm["ChkTone"].Checked)
         self.state["lut_on"] = bool(self.itm["ChkLutOn"].Checked)
 
-        self.bridge.apply_node07_08_postfx_fallbacks(clip, project=project)
+        self.bridge.apply_node07_08_postfx_fallbacks(clip, state=self.state, project=project)
         self.bridge.apply_node_toggles(clip, self.state)
         self.bridge.save_clip_state(clip, self.state)
-        self.notify("INFO", "Status aktif/bypass node diperbarui.")
+        self.notify("INFO", "Status aktif node diperbarui.")
 
     def on_lock_checks(self, ev):
         if self._updating_ui:
@@ -5332,19 +7664,21 @@ class CutFlowPanelApp:
         self.state["lock_lut"] = bool(self.itm["ChkLockLut"].Checked)
         if clip:
             self.bridge.save_clip_state(clip, self.state)
-        self.notify("INFO", "Kunci proteksi node diperbarui.")
+        self.notify("INFO", "Kunci pengaman node diperbarui.")
 
     def on_run_selective_sync(self, ev):
-        project, container, clip = self._ensure_active_clip_before_edit()
+        project, container, clip = self._ensure_active_clip_before_edit(auto_init_12nodes=False)
         if not container or not clip:
             return
         scope_map = {
             0: "All",
-            1: "Track 1 Only",
-            2: "Same Camera Metadata",
-            3: "Flagged Clips Only",
+            1: "Same Camera Metadata",
+            2: "Flagged Clips Only",
         }
         scope = scope_map.get(self.itm["CmbSyncScope"].CurrentIndex, "All")
+        sync_light = bool(self.itm["ChkSyncLight"].Checked)
+        sync_style = bool(self.itm["ChkSyncStyle"].Checked)
+
         count = self.bridge.selective_sync_clips(
             project,
             container,
@@ -5354,23 +7688,23 @@ class CutFlowPanelApp:
             camera_label=self.itm["CmbCamera"].CurrentText,
             scope=scope,
             sync_master=bool(self.itm["ChkSyncMaster"].Checked),
-            sync_wb=bool(self.itm["ChkSyncWB"].Checked),
-            sync_exp=bool(self.itm["ChkSyncExp"].Checked),
-            sync_con=bool(self.itm["ChkSyncCon"].Checked),
-            sync_sat=bool(self.itm["ChkSyncSat"].Checked),
-            sync_tone_hsl=bool(self.itm["ChkSyncToneHSL"].Checked),
-            sync_fx=bool(self.itm["ChkSyncFX"].Checked),
-            sync_lut=bool(self.itm["ChkSyncLut"].Checked),
+            sync_wb=sync_light,
+            sync_exp=sync_light,
+            sync_con=sync_style,
+            sync_sat=sync_style,
+            sync_tone_hsl=sync_style,
+            sync_fx=sync_style,
+            sync_lut=sync_style,
         )
         if count > 0:
-            self.notify("SUCCESS", f"Batch Sync selesai: grade disalin ke {count} klip/foto.")
+            self.notify("SUCCESS", f"Selesai! Warna berhasil disalin ke {count} foto/klip lain.")
         else:
-            self.notify("WARNING", "Tidak ada klip/foto tujuan lain yang cocok dengan filter.")
+            self.notify("WARNING", "Tidak ada foto/klip lain di dalam Photo Album atau Timeline ini.")
 
     def on_save_preset(self, ev):
         raw_name = self.itm["EdtPresetName"].Text.strip()
         if not raw_name:
-            self.notify("WARNING", "Ketik nama preset JSON baru terlebih dahulu.")
+            self.notify("WARNING", "Ketik nama preset baru terlebih dahulu.")
             return
         safe = sanitize_filename(raw_name, 48)
         out_path = os.path.join(PRESETS_DIR, f"{safe}.json")
@@ -5378,7 +7712,7 @@ class CutFlowPanelApp:
             json.dump(self.state, f, indent=2)
         self._refresh_saved_presets_combo()
         self.itm["EdtPresetName"].Text = ""
-        self.notify("SUCCESS", f"Preset '{safe}' disimpan.")
+        self.notify("SUCCESS", f"Preset '{safe}' tersimpan.")
 
     def on_load_preset(self, ev):
         if not self.itm["BtnLoadPreset"].Enabled:
@@ -5388,12 +7722,12 @@ class CutFlowPanelApp:
             return
         path = os.path.join(PRESETS_DIR, f"{name}.json")
         if not os.path.exists(path):
-            self.notify("ERROR", f"Preset '{name}.json' tidak ditemukan.")
+            self.notify("ERROR", f"Preset '{name}' tidak ditemukan.")
             return
         with open(path, "r", encoding="utf-8") as f:
             loaded = json.load(f)
 
-        project, _, clip = self._ensure_active_clip_before_edit()
+        project, _, clip = self._ensure_active_clip_before_edit(auto_init_12nodes=True)
         if not self.state.get("lock_wb"):
             self.state["temp"] = loaded.get("temp", 0.0)
             self.state["tint"] = loaded.get("tint", 0.0)
@@ -5423,7 +7757,7 @@ class CutFlowPanelApp:
         if clip:
             self.bridge.apply_all_unlocked_nodes(clip, self.state, project=project)
             self.bridge.save_clip_state(clip, self.state)
-        self.notify("SUCCESS", f"Preset '{name}' dimuat & diterapkan.")
+        self.notify("SUCCESS", f"Preset '{name}' diterapkan.")
 
     def on_delete_preset(self, ev):
         if not self.itm["BtnDeletePreset"].Enabled:
@@ -5441,26 +7775,17 @@ class CutFlowPanelApp:
                 self.notify("ERROR", f"Gagal menghapus preset: {exc}")
 
     def run_diagnostics(self, ev=None):
-        drxs = self.bridge.get_available_drx_templates()
-        sys_luts = []
-        if os.path.isdir(INSTALLED_CUTFLOW_SYSTEM_LUT_DIR):
-            sys_luts = [f for f in os.listdir(INSTALLED_CUTFLOW_SYSTEM_LUT_DIR) if f.lower().endswith(".cube")]
-        dctls = []
-        if os.path.isdir(INSTALLED_CUTFLOW_DCTL_DIR):
-            dctls = [f for f in os.listdir(INSTALLED_CUTFLOW_DCTL_DIR) if f.lower().endswith(".dctl")]
-
         ctx = self.bridge.inspect_media_context()
         lines = [
-            f"CutFlow v{PLUGIN_VERSION} | Py: {os.path.basename(sys.executable)}",
-            f"Copy Deps : {'SIAP (numpy+pillow)' if HAS_IMAGE_DEPS else 'BELUM -> pip install numpy pillow'}",
-            f"Photo API : {'Native PhotoAlbum Resolve 21.1+' if ctx['has_native_album_api'] else 'Still Album Strip (1-Frame)'}",
-            f"Assets    : {self.catalog.total_count()} LUT | {len(sys_luts)} SysLUT | {len(dctls)}/3 DCTL | {len(drxs)}/5 .drx",
+            f"CutFlow v{PLUGIN_VERSION} | {self.catalog.total_count()} Koleksi CutFlow_xxxxxx.cube",
+            f"CopyCat Engine : {'SIAP (numpy + pillow)' if HAS_IMAGE_DEPS else 'BELUM -> pip install numpy pillow'}",
+            f"CST In / Out   : ResolveFX Color Space Transform + Label 12-Node",
         ]
         lines.extend(self.bridge.inspect_12node_diagnostics(ctx["clip"]))
         self.itm["TxtDiag"].PlainText = "\n".join(lines)
 
     # --------------------------------------------------------------------------
-    # Event Wiring (Every Control Has Real Behavior - R-26 / R-35)
+    # Event Wiring
     # --------------------------------------------------------------------------
     def _bind_events(self):
         on = self.dlg.On
@@ -5475,18 +7800,34 @@ class CutFlowPanelApp:
         on.SubTabsToneHsl.CurrentChanged = lambda ev: setattr(self.itm["SubStackToneHsl"], "CurrentIndex", ev["Index"])
 
         def on_sync_target_picked(ev):
+            if self._updating_ui:
+                return
+            self._user_picked_sync_mode = True
+            self._user_typed_album_name = False
+            if self._selected_sync_target_mode() == "video_timeline":
+                self._updating_ui = True
+                self.itm["EdtAlbumName"].Text = ""
+                self._updating_ui = False
+            self._sync_media_bar_labels(self.bridge.inspect_media_context())
+
+        def on_album_name_edited(ev):
             if not self._updating_ui:
-                self._user_picked_sync_mode = True
+                self._user_typed_album_name = True
+                self._sync_media_bar_labels(self.bridge.inspect_media_context())
 
         on.CmbSyncTarget.CurrentIndexChanged = on_sync_target_picked
+        on.EdtAlbumName.TextChanged = on_album_name_edited
         on.BtnSyncMedia.Clicked = self.on_sync_media
+        on.BtnBeforeAfter.Clicked = self.on_toggle_before_after
         on.BtnToggle60fps.Clicked = self.on_toggle_60fps
         on.BtnRefreshTarget.Clicked = lambda ev: self.refresh_target_context(initial=False, silent=False)
 
+        on.CmbCamera.CurrentIndexChanged = self.on_camera_or_template_changed
+        on.CmbTemplate.CurrentIndexChanged = self.on_camera_or_template_changed
         on.BtnApplyMaster.Clicked = self.on_apply_master
-        on.BtnCaptureDrx.Clicked = self.on_capture_drx
         on.BtnPickRef.Clicked = self.on_pick_reference
         on.BtnRunCopyPreset.Clicked = self.on_run_copy_preset
+        on.BtnRestoreCopy.Clicked = self.on_restore_pre_copy
         on.BtnSavePermLut.Clicked = self.on_save_perm_lut
 
         on.BtnMatch1.Clicked = lambda ev: self.on_apply_top_match(0)
@@ -5496,18 +7837,19 @@ class CutFlowPanelApp:
         def on_copy_str_sld(ev):
             if not self._updating_ui:
                 self._updating_ui = True
-                self.itm["EdtCopyStr"].Text = str(self.itm["SldCopyStr"].Value)
+                self.itm["EdtCopyStr"].Text = f"{self.itm['SldCopyStr'].Value}%"
                 self._updating_ui = False
 
         def on_copy_str_edt(ev):
             if not self._updating_ui:
+                raw = self.itm["EdtCopyStr"].Text.replace("%", "").strip()
                 try:
-                    v = max(10, min(100, int(float(self.itm["EdtCopyStr"].Text.strip()))))
+                    v = max(10, min(100, int(float(raw))))
                 except ValueError:
                     v = 85
                 self._updating_ui = True
                 self.itm["SldCopyStr"].Value = v
-                self.itm["EdtCopyStr"].Text = str(v)
+                self.itm["EdtCopyStr"].Text = f"{v}%"
                 self._updating_ui = False
 
         on.SldCopyStr.ValueChanged = on_copy_str_sld
@@ -5519,7 +7861,6 @@ class CutFlowPanelApp:
             ("exposure", "SldExp", "EdtExp", "BtnResExp"),
             ("offset", "SldOff", "EdtOff", "BtnResOff"),
             ("contrast", "SldCon", "EdtCon", "BtnResCon"),
-            ("pivot", "SldPiv", "EdtPiv", "BtnResPiv"),
             ("saturation", "SldSat", "EdtSat", "BtnResSat"),
             ("highlights", "SldHi", "EdtHi", "BtnResHi"),
             ("shadows", "SldSh", "EdtSh", "BtnResSh"),
@@ -5532,9 +7873,15 @@ class CutFlowPanelApp:
             ("skin_prot", "SldSkinProt", "EdtSkinProt", "BtnResSkinProt"),
         ]
         for key, sld_id, edt_id, res_id in bindings:
-            getattr(on, sld_id).ValueChanged = (lambda k=key, s=sld_id, e=edt_id: lambda ev: self._on_param_slider(k, s, e))()
-            getattr(on, edt_id).EditingFinished = (lambda k=key, s=sld_id, e=edt_id: lambda ev: self._on_param_manual_edit(k, s, e))()
-            getattr(on, res_id).Clicked = (lambda k=key, s=sld_id, e=edt_id: lambda ev: self._on_param_reset(k, s, e))()
+            getattr(on, sld_id).ValueChanged = (
+                lambda k=key, s=sld_id, e=edt_id: lambda ev: self._on_param_slider(k, s, e)
+            )()
+            getattr(on, edt_id).EditingFinished = (
+                lambda k=key, s=sld_id, e=edt_id: lambda ev: self._on_param_manual_edit(k, s, e)
+            )()
+            getattr(on, res_id).Clicked = (
+                lambda k=key, s=sld_id, e=edt_id: lambda ev: self._on_param_reset(k, s, e)
+            )()
 
         on.BtnResetPrimary.Clicked = self.on_reset_primary
         on.BtnBakeTone10.Clicked = self.on_bake_tone_node10
@@ -5550,7 +7897,6 @@ class CutFlowPanelApp:
                 self._updating_ui = False
 
         on.CmbHslChannel.CurrentIndexChanged = on_hsl_ch_changed
-        on.BtnApplyHSL.Clicked = self.on_apply_hsl_node09
         on.BtnResetAllHSL.Clicked = self.on_reset_all_hsl
 
         def on_cat_changed(ev):
@@ -5558,11 +7904,19 @@ class CutFlowPanelApp:
                 return
             self._populate_lut_items_for_category(self._selected_lut_category_key())
 
+        def on_lut_item_picked(ev):
+            if self._updating_ui:
+                return
+            # Live preview on selection if an active clip is open!
+            _, _, active_clip = self.bridge.get_project_timeline_clip()
+            if active_clip:
+                self.on_apply_selected_lut()
+
         on.CmbLutCat.CurrentIndexChanged = on_cat_changed
+        on.CmbLutItem.CurrentIndexChanged = on_lut_item_picked
         on.BtnApplyLut.Clicked = self.on_apply_selected_lut
         on.BtnPrevLut.Clicked = lambda ev: self._step_lut(-1)
         on.BtnNextLut.Clicked = lambda ev: self._step_lut(1)
-        on.BtnReadNode12.Clicked = self.on_read_back_node12
         on.BtnClearNode12.Clicked = self.on_clear_node12
 
         for chk_id in ("ChkNR", "ChkHalation", "ChkGlow", "ChkHSL", "ChkTone", "ChkLutOn"):

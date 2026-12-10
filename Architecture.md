@@ -1,4 +1,4 @@
-# CutFlow Studio v1.2.0 - Technical Architecture
+# CutFlow Studio v1.3.1 - Technical Architecture
 
 > **Target Platform:** DaVinci Resolve 21 Studio (Windows & macOS, Official Blackmagic Design Installer - Non-App Store)  
 > **Supported Surfaces:** Photo Page (*Photo Album*) & Color Page (*Video Timeline*), PowerGrade Builder, & Post-Production  
@@ -8,12 +8,12 @@
 
 ## 1. Architectural Overview
 
-**CutFlow Studio v1.2.0** dirancang dengan arsitektur **Modular Hybrid** untuk DaVinci Resolve 21 Studio:
-1. **Compact Darkroom Console UI (`Python 3 + Native Fusion UIManager`):** Berjalan langsung di dalam proses DaVinci Resolve 21 Studio (`395 x 435 px`, minimum `360 x 405 px`) dalam 5 tab ringkas berstandar AntiSlop & WCAG 2.2 AAA tanpa memotong elemen pada jendela kecil.
-2. **Dual Sync Container Engine (`Photo Album` vs `Video Timeline`):** Mendukung pembuatan dan sinkronisasi *Photo Album* (API native `PhotoAlbum` Resolve 21 + *Photo Album Bin* + *1-Frame Still Strip* sRGB) maupun *Video Timeline* (Rec.709) melalui pemilih eksplisit di header panel.
-3. **Fixed 12-Node Atomic Pipeline (`.drx` + Per-Node `SetCDL` + System `.cube` + Custom `DCTL`):** Setiap parameter dipisah ke node mandiri (`N01` s/d `N12`) sesuai alur kerja PowerGrade di `SPEC.md`.
-4. **DWG Pipeline-Aware Copy Preset Decomposer (`Oklab + Exact DWG Simulator + PCHIP Residual`):** Memotret frame dasar bersih (`N02..N10` & `N12` bypass), mensimulasikan Node `01..11` secara eksak di ruang DWG/DI, mengekstrak parameter `WB` tahan bias objek, `Exposure` tahan komposisi, `8-Ch HSL`, `4-Zone Tone + Vibrance`, serta menghasilkan LUT residual filmic monotonik bebas artefak.
-5. **Dual-Editing Synchronization (`Plugin UI <-> Resolve Node Grade`):** Memungkinkan user mengedit parameter melalui **Panel Plugin** maupun langsung melalui **Node Grade** di DaVinci Resolve tanpa saling menimpa.
+**CutFlow Studio v1.3.1** dirancang dengan arsitektur **Modular Hybrid** untuk DaVinci Resolve 21 Studio:
+1. **Beginner-Friendly Darkroom Console UI (`Python 3 + Native Fusion UIManager`):** Berjalan langsung di dalam proses DaVinci Resolve 21 Studio (`405 x 455 px`, minimum `368 x 420 px`) dalam 5 tab sederhana (`Setup`, `Dasar`, `Warna`, `LUT`, `Batch`) lengkap dengan sakelar `Before/After` dan `Restore` ala *Pocket Grade / CopyCat*.
+2. **True Native `Photo Album` (`Sm2MpPhotoAlbumClip`) vs `Timeline` (`Sm2Timeline`) Engine (`src/core/photo_album_driver.py`):** Memisahkan secara murni pembuatan **Photo Album asli** (melalui API `PhotoAlbum` Resolve 21.1+ atau driver Qt5 Windows UI Automation `Create New Photo Album Using Selected Clips...` -> `UiPhotoNewPhotoAlbumDlg` / `Add Photo(s) to Album` tanpa pernah memanggil `CreateEmptyTimeline` atau `AddSubFolder`) dari pembuatan **Timeline**.
+3. **Native Pure-Python 12-Node `.drx` Generator (`src/color_engine/drx_builder.py`):** Menghasilkan struktur XML + Zstd Protobuf `.drx` asli Resolve 21 yang menanamkan **Node Label (`F6`)** di seluruh 12 node serta efek native **ResolveFX `Color Space Transform` (`com.blackmagicdesign.resolvefx.colorspacetransformv2`)** dengan *keyed instance string* `OfxImageEffectContextFilter_<clipVersionDbId>_<nodeId>` pada **Node 01 (`CST IN`)** dan **Node 11 (`CST OUT`)**.
+4. **DWG Pipeline-Aware CopyCat Preset Decomposer (`Oklab + Exact DWG/sRGB Simulator + PCHIP Residual`):** Memotret frame dasar bersih (`N02..N10` & `N12` bypass, `N01/N11 CST` tetap aktif), mengekstrak parameter ke slider yang bisa langsung di-tweak, dan menamai seluruh LUT dengan template baku **`CutFlow_xxxxxx.cube`**.
+5. **Dual-Editing Synchronization (`Plugin UI <-> Resolve Node Grade`):** Memungkinkan user mengedit parameter melalui **Panel Plugin** maupun langsung melalui **Node Grade** berlabel di DaVinci Resolve tanpa saling menimpa.
 
 ---
 

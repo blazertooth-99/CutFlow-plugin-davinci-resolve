@@ -1,17 +1,19 @@
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.2.0 - Constants, 12-Node Atomic Indices & DaVinci Standard Scales
+CutFlow Studio v1.3.1 - Constants, 12-Node Atomic Labels, Camera CST Profiles & DaVinci Scales
 """
 
 import os
+import re
 import platform
+import tempfile
 
 PLUGIN_NAME = "CutFlow Studio"
-PLUGIN_VERSION = "1.2.0"
+PLUGIN_VERSION = "1.3.1"
 METADATA_STATE_KEY = "CutFlow_State_v1"
 
 # ==============================================================================
-# 12-NODE ATOMIC PIPELINE INDICES (1-BASED, ALIGNED WITH SPEC.MD)
+# 12-NODE ATOMIC PIPELINE INDICES (1-BASED)
 # ==============================================================================
 NODE_CST_IN = 1
 NODE_NR = 2
@@ -29,37 +31,70 @@ NODE_LUT = 12
 TOTAL_PIPELINE_NODES = 12
 HEAVY_FX_NODES = (NODE_NR, NODE_HALATION, NODE_GLOW)
 
+# Clean, beginner-friendly labels shown directly on each Node in DaVinci Resolve's Node Graph
 NODE_LABELS = {
-    NODE_CST_IN: "01 CST_IN",
-    NODE_NR: "02 NR",
-    NODE_WB: "03 WB",
-    NODE_EXPOSURE: "04 EXPOSURE",
-    NODE_CONTRAST: "05 CONTRAST",
-    NODE_SATURATION: "06 SATURATION",
-    NODE_HALATION: "07 HALATION",
-    NODE_GLOW: "08 GLOW",
-    NODE_HSL: "09 HSL",
-    NODE_TONE: "10 TONE",
-    NODE_CST_OUT: "11 CST_OUT",
-    NODE_LUT: "12 CREATIVE_LUT",
+    NODE_CST_IN: "CST IN",
+    NODE_NR: "DENOISE (NR)",
+    NODE_WB: "WHITE BALANCE",
+    NODE_EXPOSURE: "EXPOSURE",
+    NODE_CONTRAST: "CONTRAST",
+    NODE_SATURATION: "SATURATION",
+    NODE_HALATION: "HALATION",
+    NODE_GLOW: "GLOW",
+    NODE_HSL: "HSL COLOR",
+    NODE_TONE: "TONE",
+    NODE_CST_OUT: "CST OUT",
+    NODE_LUT: "CREATIVE LUT",
+}
+
+# Helpful parameter hints per node (used in tooltips & diagnostics)
+NODE_PARAM_HINTS = {
+    NODE_CST_IN: "Konversi Kamera -> DaVinci Wide Gamut",
+    NODE_NR: "Noise Reduction (Penghalus Bintik)",
+    NODE_WB: "Temp & Tint (Suhu Warna)",
+    NODE_EXPOSURE: "Exposure & Offset (Terang/Gelap)",
+    NODE_CONTRAST: "Contrast & Pivot 0.336",
+    NODE_SATURATION: "Saturation (Kepekatan Warna)",
+    NODE_HALATION: "Film Halation (Efek Cahaya Film)",
+    NODE_GLOW: "Soft Glow (Pendaran Cahaya Halus)",
+    NODE_HSL: "8 Warna Spesifik + Pelindung Kulit",
+    NODE_TONE: "Highlight, Shadow, White, Black, Vibrance",
+    NODE_CST_OUT: "DaVinci Wide Gamut -> Rec.709 / sRGB",
+    NODE_LUT: "Slot LUT CutFlow_xxxxxx",
 }
 
 HSL_CHANNELS = (
-    ("red", "Red (Merah)"),
-    ("orange", "Orange (Kulit)"),
-    ("yellow", "Yellow (Kuning)"),
-    ("green", "Green (Hijau)"),
-    ("aqua", "Aqua (Toska)"),
-    ("blue", "Blue (Biru)"),
-    ("purple", "Purple (Ungu)"),
-    ("magenta", "Magenta"),
+    ("red", "Merah (Red)"),
+    ("orange", "Kulit (Orange)"),
+    ("yellow", "Kuning (Yellow)"),
+    ("green", "Hijau (Green)"),
+    ("aqua", "Toska (Aqua)"),
+    ("blue", "Biru (Blue)"),
+    ("purple", "Ungu (Purple)"),
+    ("magenta", "Pink (Magenta)"),
 )
 
 SYNC_TARGET_MODES = (
     ("photo_album", "Photo Album"),
-    ("video_timeline", "Video Timeline"),
-    ("both", "Album + Timeline"),
+    ("video_timeline", "Timeline"),
 )
+
+CATEGORY_FRIENDLY_NAMES = {
+    "01_Dark_Aesthetic": "Dark Aesthetic",
+    "02_Dazzcam_Inspired": "Dazzcam",
+    "03_Fuji_Film_Inspired": "Fuji Film",
+    "04_Digicam": "Digicam",
+    "05_Moody_Grain": "Moody Grain",
+    "06_Cozy_Cafe": "Cozy Cafe",
+    "07_Retro": "Retro",
+    "08_Vintage": "Vintage",
+    "09_Portrait_Preset": "Portrait",
+    "10_Landscape": "Landscape",
+    "11_Travel": "Travel",
+    "12_Cinematic_Viral": "Cinematic Viral",
+    "13_ThreadLUT": "Thread LUT",
+    "14_Custom_CutFlow": "LUT Saya (Custom)",
+}
 
 STILL_PHOTO_EXTENSIONS = (
     ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp", ".heic", ".heif",
@@ -104,7 +139,8 @@ def make_default_clip_state():
     return {
         "version": PLUGIN_VERSION,
         "template_id": "full_postprod",
-        "camera_profile": "Rec.709 / sRGB (Non-LOG)",
+        "camera_profile": "Standar / Non-LOG (Rec.709)",
+        "cst_ofx_ready": False,
         # Primary Atomic Nodes (N03 - N06)
         "temp": 0.0,
         "tint": 0.0,
@@ -143,12 +179,29 @@ def make_default_clip_state():
     }
 
 
+def format_cutflow_lut_filename(raw_name):
+    """
+    Standardize any custom or preset LUT name into the `CutFlow_xxxxxx.cube` template
+    without duplicate `CutFlow_CutFlow_` prefixes.
+    """
+    stem = os.path.splitext(os.path.basename(str(raw_name or "Preset").strip()))[0]
+    stem = re.sub(r"^(?:CutFlow[_\-\s]*)+", "", stem, flags=re.IGNORECASE).strip()
+    parts = [p for p in re.split(r"[^A-Za-z0-9]+", stem) if p]
+    if not parts:
+        parts = ["Custom"]
+    normalized = []
+    for p in parts:
+        if p.isupper() or any(ch.isdigit() for ch in p):
+            normalized.append(p if any(c.isupper() for c in p) else p.capitalize())
+        else:
+            normalized.append(p[0].upper() + p[1:])
+    body = "_".join(normalized)[:48].strip("_") or "Custom"
+    return f"CutFlow_{body}.cube"
+
+
 # ==============================================================================
 # DIRECTORY & SYSTEM PATH RESOLUTION
 # ==============================================================================
-import tempfile
-
-
 def _resolve_writable_work_dir():
     preferred = os.path.join(os.path.expanduser("~"), "CutFlow_Studio")
     fallback = os.path.join(tempfile.gettempdir(), "CutFlow_Studio")
@@ -185,103 +238,170 @@ INSTALLED_CUTFLOW_DYNAMIC_LUT_DIR = os.path.join(RESOLVE_LUT_ROOT, "CutFlow_Dyna
 INSTALLED_CUTFLOW_COPY_DIR = os.path.join(RESOLVE_LUT_ROOT, "CutFlow_CopyPresets")
 INSTALLED_CUTFLOW_DCTL_DIR = os.path.join(RESOLVE_LUT_ROOT, "CutFlow_DCTL")
 
-# Master Node Templates (.drx) with compact labels so dropdowns fit narrow plugin windows
+# Beginner-friendly Output Templates mapped to native ResolveFX CST_OUT color spaces
 MASTER_TEMPLATES = {
-    "01 Video Master (DWG -> Rec.709)": {
+    "Video Standar (Rec.709)": {
         "id": "full_postprod",
-        "file": "01_Full_12Node_PostProd.drx",
+        "file": "CutFlow_01_Video_Rec709.drx",
+        "out_cs": "REC709_COLORSPACE",
+        "out_gamma": "TWOPOINTFOUR_GAMMA",
+        "out_fwd_ootf": 1,
         "out_lut": "CST_Out_DWG_to_Rec709.cube",
-        "fx_defaults": {"nr_on": False, "halation_on": True, "glow_on": False},
-        "desc": "12-Node DWG ke Rec.709 2.4. Halation aktif, NR & Glow standby.",
+        "fx_defaults": {"nr_on": False, "halation_on": False, "glow_on": False},
+        "desc": "Output standar video YouTube, film, & sosial media (Rec.709 Gamma 2.4).",
     },
-    "02 Photo Album (DWG -> sRGB 2.2)": {
+    "Photo Album (Foto sRGB)": {
         "id": "photo_album_srgb",
-        "file": "02_Photo_Album_sRGB.drx",
+        "file": "CutFlow_02_Photo_sRGB.drx",
+        "out_cs": "SRGB_COLORSPACE",
+        "out_gamma": "SRGB_GAMMA",
+        "out_fwd_ootf": 1,
         "out_lut": "CST_Out_DWG_to_sRGB.cube",
         "fx_defaults": {"nr_on": False, "halation_on": False, "glow_on": False},
-        "desc": "Khusus Photo Album: output sRGB Gamma 2.2 untuk foto web, HP, dan cetak.",
+        "desc": "Khusus foto & Photo Album: warna sRGB akurat untuk HP, web, dan cetak.",
     },
-    "03 Social & Reels (60fps Ringan)": {
-        "id": "fast_social_60fps",
-        "file": "03_Fast_Social_60fps.drx",
-        "out_lut": "CST_Out_DWG_to_Rec709.cube",
-        "fx_defaults": {"nr_on": False, "halation_on": False, "glow_on": False},
-        "desc": "Semua efek berat (NR, Halation, Glow) nonaktif agar playback ringan.",
-    },
-    "04 Analog Film (Halation + Glow)": {
+    "Film Analog (Halation + Glow)": {
         "id": "analog_film",
-        "file": "04_Analog_Film_HalationGlow.drx",
+        "file": "CutFlow_03_Analog_Film.drx",
+        "out_cs": "REC709_COLORSPACE",
+        "out_gamma": "TWOPOINTFOUR_GAMMA",
+        "out_fwd_ootf": 1,
         "out_lut": "CST_Out_DWG_to_Rec709.cube",
         "fx_defaults": {"nr_on": False, "halation_on": True, "glow_on": True},
-        "desc": "Halation (N07) dan Soft Glow (N08) aktif untuk tekstur film analog.",
-    },
-    "05 Direct Rec.709 (Drone / Digicam)": {
-        "id": "rec709_direct",
-        "file": "05_Rec709_Direct.drx",
-        "out_lut": "CST_Out_DWG_to_Rec709.cube",
-        "fx_defaults": {"nr_on": False, "halation_on": False, "glow_on": False},
-        "desc": "Media non-LOG dikonversi ke DWG di N01 agar highlight tetap aman.",
+        "desc": "Otomatis menyalakan efek Halation (Node 07) & Soft Glow (Node 08).",
     },
 }
 
-# Camera Input Profiles mapped to pre-baked System CST_IN LUTs
+# Beginner-friendly Camera Input Profiles mapped to Resolve 21 official ColorSpaceTransformV2 FuIDs
 CAMERA_INPUT_PROFILES = {
-    "Rec.709 / sRGB (Non-LOG)": {
+    "Standar / Non-LOG (Rec.709)": {
+        "in_cs": "REC709_COLORSPACE",
+        "in_gamma": "REC709_GAMMA",
+        "in_inv_ootf": 1,
         "in_lut": "CST_In_Rec709_to_DWG.cube",
-        "drx_override": "",
     },
-    "Sony S-Log3 / S-Gamut3.Cine": {
+    "Foto Kamera / HP (sRGB)": {
+        "in_cs": "SRGB_COLORSPACE",
+        "in_gamma": "SRGB_GAMMA",
+        "in_inv_ootf": 1,
+        "in_lut": "CST_In_Rec709_to_DWG.cube",
+    },
+    "Sony (S-Log3 / S-Gamut3.Cine)": {
+        "in_cs": "SGAMUT3CINE_COLORSPACE",
+        "in_gamma": "SONY_SLOG3_GAMMA",
+        "in_inv_ootf": 0,
         "in_lut": "CST_In_SLog3_to_DWG.cube",
-        "drx_override": "Master_Sony_SLog3.drx",
     },
-    "Panasonic V-Log / V-Gamut": {
-        "in_lut": "CST_In_VLog_to_DWG.cube",
-        "drx_override": "Master_Panasonic_VLog.drx",
-    },
-    "Canon C-Log2 / Cinema Gamut": {
+    "Canon (C-Log3 / Cinema)": {
+        "in_cs": "CANONLOG3_COLORSPACE",
+        "in_gamma": "CANONLOG3_GAMMA",
+        "in_inv_ootf": 0,
         "in_lut": "CST_In_CLog2_to_DWG.cube",
-        "drx_override": "Master_Canon_CLog2.drx",
     },
-    "Fujifilm F-Log2 / F-Gamut": {
+    "Canon (C-Log2)": {
+        "in_cs": "CANONLOG2_COLORSPACE",
+        "in_gamma": "CANONLOG2_GAMMA",
+        "in_inv_ootf": 0,
+        "in_lut": "CST_In_CLog2_to_DWG.cube",
+    },
+    "Panasonic Lumix (V-Log)": {
+        "in_cs": "VLOG_COLORSPACE",
+        "in_gamma": "PANASONIC_VLOG_GAMMA",
+        "in_inv_ootf": 0,
+        "in_lut": "CST_In_VLog_to_DWG.cube",
+    },
+    "Fujifilm (F-Log2)": {
+        "in_cs": "REC2020_COLORSPACE",
+        "in_gamma": "FLOG2_OETF_GAMMA",
+        "in_inv_ootf": 0,
         "in_lut": "CST_In_FLog2_to_DWG.cube",
-        "drx_override": "Master_Fuji_FLog2.drx",
     },
-    "DJI D-Log / D-Gamut": {
+    "DJI Drone / Osmo (D-Log)": {
+        "in_cs": "DGAMUT_COLORSPACE",
+        "in_gamma": "DJI_DLOG_GAMMA",
+        "in_inv_ootf": 0,
         "in_lut": "CST_In_DLog_to_DWG.cube",
-        "drx_override": "Master_DJI_DLog.drx",
     },
-    "Blackmagic Film Gen 5": {
+    "Apple iPhone (Apple Log)": {
+        "in_cs": "APPLE_WG_COLORSPACE",
+        "in_gamma": "APPLE_LOG_GAMMA",
+        "in_inv_ootf": 0,
+        "in_lut": "CST_In_SLog3_to_DWG.cube",
+    },
+    "Blackmagic (BMD Film Gen 5)": {
+        "in_cs": "BMDVIDEOV5_COLORSPACE",
+        "in_gamma": "BMDFILMV5_GAMMA",
+        "in_inv_ootf": 0,
         "in_lut": "CST_In_BMDGen5_to_DWG.cube",
-        "drx_override": "Master_BMD_Gen5.drx",
-    },
-    "Pass-Through (OFX CST Manual)": {
-        "in_lut": "",
-        "drx_override": "",
     },
 }
 
 
 def resolve_template_info(template_label_or_id):
-    """Lookup template dict by current label, legacy v1.1 label prefix ('01'..'05'), or id."""
+    """Lookup template dict by current label, legacy ID, or keyword."""
     if template_label_or_id in MASTER_TEMPLATES:
         return MASTER_TEMPLATES[template_label_or_id]
-    prefix = str(template_label_or_id or "")[:2]
-    for lbl, info in MASTER_TEMPLATES.items():
-        if info["id"] == template_label_or_id or (prefix.isdigit() and lbl.startswith(prefix)):
+    low = str(template_label_or_id or "").lower()
+    if "photo" in low or "srgb" in low or low.startswith("02"):
+        return MASTER_TEMPLATES["Photo Album (Foto sRGB)"]
+    if "analog" in low or "film" in low or "halation" in low or low.startswith("04"):
+        return MASTER_TEMPLATES["Film Analog (Halation + Glow)"]
+    for info in MASTER_TEMPLATES.values():
+        if info["id"] == template_label_or_id:
             return info
-    return next(iter(MASTER_TEMPLATES.values()))
+    return MASTER_TEMPLATES["Video Standar (Rec.709)"]
 
 
 def resolve_camera_info(camera_label):
-    """Lookup camera input profile with fallback for legacy v1.1 label strings."""
+    """Lookup camera input profile with fallback for legacy v1.1/v1.2 label strings."""
     if camera_label in CAMERA_INPUT_PROFILES:
         return CAMERA_INPUT_PROFILES[camera_label]
     low = str(camera_label or "").lower()
-    for lbl, info in CAMERA_INPUT_PROFILES.items():
-        key_token = lbl.split("/")[0].split("(")[0].strip().lower()
-        if key_token and key_token in low:
-            return info
-    return next(iter(CAMERA_INPUT_PROFILES.values()))
+    keyword_map = (
+        ("s-log3", "Sony (S-Log3 / S-Gamut3.Cine)"),
+        ("sony", "Sony (S-Log3 / S-Gamut3.Cine)"),
+        ("c-log3", "Canon (C-Log3 / Cinema)"),
+        ("c-log2", "Canon (C-Log2)"),
+        ("canon", "Canon (C-Log3 / Cinema)"),
+        ("v-log", "Panasonic Lumix (V-Log)"),
+        ("panasonic", "Panasonic Lumix (V-Log)"),
+        ("lumix", "Panasonic Lumix (V-Log)"),
+        ("f-log", "Fujifilm (F-Log2)"),
+        ("fuji", "Fujifilm (F-Log2)"),
+        ("d-log", "DJI Drone / Osmo (D-Log)"),
+        ("dji", "DJI Drone / Osmo (D-Log)"),
+        ("apple", "Apple iPhone (Apple Log)"),
+        ("iphone", "Apple iPhone (Apple Log)"),
+        ("blackmagic", "Blackmagic (BMD Film Gen 5)"),
+        ("bmd", "Blackmagic (BMD Film Gen 5)"),
+        ("foto", "Foto Kamera / HP (sRGB)"),
+    )
+    for token, target_key in keyword_map:
+        if token in low:
+            return CAMERA_INPUT_PROFILES[target_key]
+    return CAMERA_INPUT_PROFILES["Standar / Non-LOG (Rec.709)"]
+
+
+def resolve_camera_label(camera_label):
+    """Return canonical current dropdown label for any current or legacy camera profile string."""
+    if camera_label in CAMERA_INPUT_PROFILES:
+        return camera_label
+    info = resolve_camera_info(camera_label)
+    for lbl, val in CAMERA_INPUT_PROFILES.items():
+        if val is info:
+            return lbl
+    return "Standar / Non-LOG (Rec.709)"
+
+
+def resolve_template_label(template_label_or_id):
+    """Return canonical current dropdown label for any current or legacy template string/id."""
+    if template_label_or_id in MASTER_TEMPLATES:
+        return template_label_or_id
+    info = resolve_template_info(template_label_or_id)
+    for lbl, val in MASTER_TEMPLATES.items():
+        if val is info:
+            return lbl
+    return "Video Standar (Rec.709)"
 
 
 def ensure_runtime_dirs():

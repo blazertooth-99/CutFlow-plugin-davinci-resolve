@@ -1,15 +1,15 @@
-# CutFlow Studio v1.2.0 - Design Direction (`DESIGN.md`)
+# CutFlow Studio v1.3.1 - Design Direction (`DESIGN.md`)
 
 ## Identity & Design Read
 Reading this as: compact floating color-grading utility console for DaVinci Resolve 21 Studio colorists and photographers, in a neutral darkroom instrument style, dial `ENERGY 1 / RHYTHM 2 / MOTION 1`.
 
 - **Audience:** Colorists, video editors, and hybrid photographers grading inside DaVinci Resolve 21 Studio (`Photo Page` and `Color Page`).
 - **Environment:** Calibrated darkroom workspace alongside Resolve's viewer, scopes, and node graph.
-- **Footprint Constraint:** Default `390 x 430 px` (minimum `360 x 400 px`) so every control is visible without scrolling or clipping in the smallest floating plugin window.
+- **Footprint Constraint:** Default `405 x 455 px` (minimum `368 x 420 px`) so every control is visible without scrolling or clipping in a compact floating plugin window.
 
 ## Dials
 - `ENERGY 1` (Calm): Instrument-grade clarity that stays out of the viewer's peripheral color judgment.
-- `RHYTHM 2` (Balanced): Compact 2-row sync header, 5 task-focused tabs (`Setup`, `Primary`, `Tone/HSL`, `LUT`, `Batch`), and 1 status footer.
+- `RHYTHM 2` (Balanced): Compact 2-row header (`Before/After` compare + selection-first Photo Album creator), 5 beginner-friendly tabs (`Setup`, `Dasar`, `Warna`, `LUT`, `Batch`), and 1 status footer.
 - `MOTION 1` (Static / Hover states only): Immediate state feedback on hover, press, and focus without distracting loops.
 
 ## Palette & Measured Contrast (WCAG 2.2 AA / AAA)
@@ -38,6 +38,6 @@ Strictly neutral darkroom charcoal surfaces (zero blue/purple cast to avoid chro
 ## One-Line Decision Reasons (`R-31`)
 - **Neutral Charcoal Theme (`#16171A`):** Colorists judge white balance and skin tone by eye, so neutral achromatic gray prevents chromatic surround bias (`R-21`).
 - **Single Tungsten Amber Accent (`#F5A524`):** Marks the single primary action per view and active tab without competing rainbow buttons (`R-29`).
-- **5 Task-Scoped Tabs (`Setup`, `Primary`, `Tone/HSL`, `LUT`, `Batch`):** Splits 16 parameters into <= 8 rows per view so the window fits `390 x 430 px` with zero clipping (`R-03`, `C-3`).
-- **No Explanatory Banner Paragraphs:** Direct 1-2 word labels and specific tooltips replace multi-line tutorial boxes that wasted 25% of vertical height (`C-1`, `C-3`).
-- **Explicit Sync Mode Dropdown (`Photo Album`, `Video Timeline`, `Album + Timeline`):** Gives the user direct control over what container CutFlow generates instead of forcing a video timeline (`C-2`).
+- **5 Beginner-Friendly Tabs (`Setup`, `Dasar`, `Warna`, `LUT`, `Batch`):** Splits grading controls into <= 8 calm rows per view so beginners can learn each stage step-by-step with zero clipping (`R-03`, `C-3`).
+- **No Explanatory Banner Paragraphs:** Plain-Indonesian labels, visible Node Graph labels (`CST IN` .. `CREATIVE LUT`), and concise tooltips replace multi-line tutorial boxes (`C-1`, `C-3`).
+- **Selection-First Photo Album Creator (`Photo Album` / `Video Timeline` + Name Input + `+ Buat Album`):** Mirrors Resolve's manual *select imported photos -> name album -> create/add* workflow without generating unwanted Media Pool folders (`C-2`).

@@ -1,12 +1,12 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.2.0 - Automated Installer for DaVinci Resolve 21 Studio (Windows & macOS)
-1. Builds dist/CutFlow_Panel.py (6 modules including QSS Dark Studio UI & Photo Album Sync)
-2. Pre-bakes 11 System Color Science .cube LUTs (CST_IN Camera->DWG, CST_OUT DWG->Rec709/sRGB, FX N07/N08)
-3. Deploys CutFlow_Panel.py to Resolve Scripts (Utility & Color)
-4. Deploys 3 DWG DCTL shaders to Resolve Support/LUT/CutFlow_DCTL/
-5. Deploys all 13 categories (101 .cube LUTs) from 'LUT CutFlow/' to Support/LUT/CutFlow/
+CutFlow Studio v1.3.1 - Automated Installer for DaVinci Resolve 21 Studio (Windows & macOS)
+1. Builds dist/CutFlow_Panel.py (8 modules including Native Photo Album Driver, DRX CST Builder & CopyCat UI)
+2. Pre-generates 3 labeled Master .drx templates with real ResolveFX CST IN (Node 01) & CST OUT (Node 11)
+3. Pre-bakes System Color Science .cube LUTs & deploys 3 DWG DCTL shaders
+4. Deploys CutFlow_Panel.py to Resolve Scripts (Utility & Color)
+5. Syncs all 13 categories (101 CutFlow_xxxxxx.cube LUTs) to Support/LUT/CutFlow/, removing old pre-v1.3 duplicates
 6. Prepares ~/CutFlow_Studio/ working directories & verifies Python dependencies
 """
 
@@ -22,7 +22,18 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 from tools.build_single_file import build_bundle
+from src.core.constants import MASTER_TEMPLATES
 from src.color_engine.system_luts import build_all_system_luts
+from src.color_engine.drx_builder import build_cutflow_12node_drx
+
+
+LEGACY_UNLABELED_DRX_NAMES = (
+    "01_Full_12Node_PostProd.drx",
+    "02_Photo_Album_sRGB.drx",
+    "03_Fast_Social_60fps.drx",
+    "04_Analog_Film_HalationGlow.drx",
+    "05_Rec709_Direct.drx",
+)
 
 
 def get_resolve_paths():
@@ -62,17 +73,19 @@ def try_copy_file(src, dst_dir, filename=None):
 
 def run_installation():
     report = {
-        "version": "1.2.0",
+        "version": "1.3.1",
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "python_executable": sys.executable,
         "python_version": sys.version.split()[0],
         "os": f"{platform.system()} {platform.release()}",
         "bundle_path": "",
+        "generated_master_drxs": [],
         "installed_scripts": [],
         "installed_dctls": [],
         "installed_system_luts": 0,
         "installed_lut_categories": 0,
         "installed_lut_files": 0,
+        "removed_legacy_luts": 0,
         "installed_lut_target": "",
         "runtime_dirs": [],
         "dependencies": {},
@@ -80,23 +93,43 @@ def run_installation():
     }
 
     print("=" * 76)
-    print(" CutFlow Studio v1.2.0 - DaVinci Resolve 21 Studio Automated Installer")
+    print(" CutFlow Studio v1.3.1 - DaVinci Resolve 21 Studio Automated Installer")
     print("=" * 76)
 
     # 1. Bundle dist/CutFlow_Panel.py
     bundle_path = build_bundle()
     report["bundle_path"] = bundle_path
 
-    # 2. Prepare ~/CutFlow_Studio user working folders
+    # 2. Prepare ~/CutFlow_Studio user working folders & pre-generate 3 labeled CST Master .drx files
     work_root = os.path.join(os.path.expanduser("~"), "CutFlow_Studio")
     for sub in ("Master_Templates", "Presets", "State_Cache", "Temp", "Custom_LUTs"):
         p = os.path.join(work_root, sub)
         os.makedirs(p, exist_ok=True)
         report["runtime_dirs"].append(p)
 
+    master_drx_dir = os.path.join(work_root, "Master_Templates")
+    for old_drx in LEGACY_UNLABELED_DRX_NAMES:
+        old_p = os.path.join(master_drx_dir, old_drx)
+        if os.path.exists(old_p):
+            try:
+                os.remove(old_p)
+            except OSError:
+                pass
+
+    for tmpl_label, tmpl_info in MASTER_TEMPLATES.items():
+        cam_default = (
+            "Foto Kamera / HP (sRGB)"
+            if tmpl_info["id"] == "photo_album_srgb"
+            else "Standar / Non-LOG (Rec.709)"
+        )
+        out_drx = os.path.join(master_drx_dir, tmpl_info["file"])
+        build_cutflow_12node_drx(out_drx, template_label=tmpl_label, camera_label=cam_default)
+        report["generated_master_drxs"].append(out_drx)
+        print(f"[DRX OK]    Generated 12-Node Labeled + CST .drx -> {out_drx}")
+
     spec_json = os.path.join(ROOT_DIR, "assets", "master_templates", "TEMPLATE_SPECS.json")
     if os.path.exists(spec_json):
-        try_copy_file(spec_json, os.path.join(work_root, "Master_Templates"))
+        try_copy_file(spec_json, master_drx_dir)
 
     paths = get_resolve_paths()
 
@@ -124,14 +157,14 @@ def run_installation():
             except Exception as exc:
                 report["warnings"].append(f"User script install failed ({tdir}): {exc}")
 
-    # 4. Pre-bake CutFlow_System 12-Node Color Transforms & CutFlow_Dynamic folder
+    # 4. Pre-bake CutFlow_System fallback transforms & CutFlow_Dynamic folder
     sys_lut_dir = os.path.join(paths["lut_root"], "CutFlow_System")
     dyn_lut_dir = os.path.join(paths["lut_root"], "CutFlow_Dynamic")
     try:
         os.makedirs(dyn_lut_dir, exist_ok=True)
         sys_luts = build_all_system_luts(sys_lut_dir)
         report["installed_system_luts"] = len(sys_luts)
-        print(f"[SYSLUT OK] Pre-baked {len(sys_luts)} CST/FX 12-Node System LUTs -> {sys_lut_dir}")
+        print(f"[SYSLUT OK] Pre-baked {len(sys_luts)} System LUTs -> {sys_lut_dir}")
     except PermissionError:
         fallback_sys = os.path.join(work_root, "CutFlow_System")
         sys_luts = build_all_system_luts(fallback_sys)
@@ -157,7 +190,7 @@ def run_installation():
                     dst = try_copy_file(os.path.join(dctl_src_dir, fname), fallback_dctl)
                     report["installed_dctls"].append(dst)
 
-    # 6. Install all 13 categories / 101 .cube LUTs from 'LUT CutFlow/'
+    # 6. Sync all 13 categories / 101 CutFlow_xxxxxx.cube LUTs & remove legacy non-CutFlow_ duplicates
     lut_src_root = os.path.join(ROOT_DIR, "LUT CutFlow")
     lut_dst_root = os.path.join(paths["lut_root"], "CutFlow")
     copy_preset_dir = os.path.join(paths["lut_root"], "CutFlow_CopyPresets")
@@ -177,27 +210,42 @@ def run_installation():
 
         cat_count = 0
         lut_count = 0
+        removed_legacy = 0
         for cat_name in sorted(os.listdir(lut_src_root)):
             src_cat = os.path.join(lut_src_root, cat_name)
             if not os.path.isdir(src_cat):
                 continue
             dst_cat = os.path.join(target_lut_root, cat_name)
             os.makedirs(dst_cat, exist_ok=True)
+
+            valid_src_files = {f for f in os.listdir(src_cat) if f.lower().endswith(".cube")}
+            # Remove stale pre-v1.3 LUT filenames inside each category folder
+            for existing_f in list(os.listdir(dst_cat)):
+                if existing_f.lower().endswith(".cube") and existing_f not in valid_src_files:
+                    try:
+                        os.remove(os.path.join(dst_cat, existing_f))
+                        removed_legacy += 1
+                    except OSError:
+                        pass
+
             cat_has_files = False
-            for fname in sorted(os.listdir(src_cat)):
-                if fname.lower().endswith(".cube"):
-                    shutil.copy2(os.path.join(src_cat, fname), os.path.join(dst_cat, fname))
-                    lut_count += 1
-                    cat_has_files = True
+            for fname in sorted(valid_src_files):
+                shutil.copy2(os.path.join(src_cat, fname), os.path.join(dst_cat, fname))
+                lut_count += 1
+                cat_has_files = True
             if cat_has_files:
                 cat_count += 1
 
         report["installed_lut_categories"] = cat_count
         report["installed_lut_files"] = lut_count
+        report["removed_legacy_luts"] = removed_legacy
         report["installed_lut_target"] = target_lut_root
-        print(f"[LUT OK]    Synced {lut_count} .cube LUTs across {cat_count} categories -> {target_lut_root}")
+        print(
+            f"[LUT OK]    Synced {lut_count} CutFlow_xxxxxx.cube LUTs across {cat_count} categories "
+            f"(cleaned {removed_legacy} legacy files) -> {target_lut_root}"
+        )
 
-    # 7. Check numpy & pillow dependencies for Copy Preset
+    # 7. Check numpy & pillow dependencies for CopyCat Preset
     for pkg, import_name in (("numpy", "numpy"), ("pillow", "PIL")):
         try:
             mod = __import__(import_name)
@@ -217,10 +265,9 @@ def run_installation():
     print("-" * 76)
     print(f" Python      : {report['python_executable']} (v{report['python_version']})")
     print(f" Dependencies: numpy={report['dependencies'].get('numpy')}, pillow={report['dependencies'].get('pillow')}")
+    print(f" Master DRXs : {len(report['generated_master_drxs'])} labeled CST .drx templates generated")
     print(f" Scripts     : {len(report['installed_scripts'])} location(s)")
-    print(f" System LUTs : {report['installed_system_luts']} CST/FX base LUTs installed")
-    print(f" DCTL Shaders: {len(report['installed_dctls'])}/3 installed")
-    print(f" Built-in LUT: {report['installed_lut_files']} files ({report['installed_lut_categories']} categories)")
+    print(f" Built-in LUT: {report['installed_lut_files']} CutFlow_xxxxxx.cube ({report['installed_lut_categories']} categories)")
     print(f" Work Folder : {work_root}")
     if report["warnings"]:
         print(" Warnings:")
