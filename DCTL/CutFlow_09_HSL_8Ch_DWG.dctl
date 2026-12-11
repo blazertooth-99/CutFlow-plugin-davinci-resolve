@@ -1,0 +1,117 @@
+// ============================================================================
+// CutFlow_09_HSL_8Ch_DWG.dctl
+// Node 09: 8-Channel Hue / Saturation / Luminance + Skin Tone Protector (DWG/DI)
+// Channels: Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta
+// ============================================================================
+
+DEFINE_UI_PARAMS(p_skin_protect, Protect Skin Tones, DCTLUI_SLIDER_FLOAT, 0.50, 0.0, 1.0, 0.01)
+
+DEFINE_UI_PARAMS(p_red_h, Red Hue, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_red_s, Red Sat, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_red_l, Red Lum, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+
+DEFINE_UI_PARAMS(p_org_h, Orange Hue, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_org_s, Orange Sat, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_org_l, Orange Lum, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+
+DEFINE_UI_PARAMS(p_yel_h, Yellow Hue, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_yel_s, Yellow Sat, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_yel_l, Yellow Lum, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+
+DEFINE_UI_PARAMS(p_grn_h, Green Hue, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_grn_s, Green Sat, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_grn_l, Green Lum, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+
+DEFINE_UI_PARAMS(p_aqu_h, Aqua Hue, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_aqu_s, Aqua Sat, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_aqu_l, Aqua Lum, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+
+DEFINE_UI_PARAMS(p_blu_h, Blue Hue, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_blu_s, Blue Sat, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_blu_l, Blue Lum, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+
+DEFINE_UI_PARAMS(p_pur_h, Purple Hue, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_pur_s, Purple Sat, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_pur_l, Purple Lum, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+
+DEFINE_UI_PARAMS(p_mag_h, Magenta Hue, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_mag_s, Magenta Sat, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+DEFINE_UI_PARAMS(p_mag_l, Magenta Lum, DCTLUI_SLIDER_FLOAT, 0.0, -1.0, 1.0, 0.01)
+
+__DEVICE__ float _hue_weight(float hue_deg, float center_deg, float width_deg) {
+    float diff = _fabs(hue_deg - center_deg);
+    if (diff > 180.0f) {
+        diff = 360.0f - diff;
+    }
+    if (diff >= width_deg) {
+        return 0.0f;
+    }
+    float t = 1.0f - (diff / width_deg);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B) {
+    // Opponent chroma decomposition in DWG space
+    float luma = 0.274118f * p_R + 0.673192f * p_G + 0.052690f * p_B;
+    float ca = p_R - luma;
+    float cb = 0.5f * (p_R + p_G) - p_B;
+
+    float chroma = _sqrtf(ca * ca + cb * cb);
+    if (chroma < 1e-5f) {
+        return make_float3(p_R, p_G, p_B);
+    }
+
+    float angle_rad = _atan2f(cb, ca);
+    float hue_deg = angle_rad * 57.2957795f;
+    if (hue_deg < 0.0f) {
+        hue_deg += 360.0f;
+    }
+
+    // 8 Smooth overlapping hue lobes
+    float w_red = _hue_weight(hue_deg, 10.0f,  42.0f);
+    float w_org = _hue_weight(hue_deg, 42.0f,  36.0f);
+    float w_yel = _hue_weight(hue_deg, 78.0f,  40.0f);
+    float w_grn = _hue_weight(hue_deg, 130.0f, 52.0f);
+    float w_aqu = _hue_weight(hue_deg, 185.0f, 45.0f);
+    float w_blu = _hue_weight(hue_deg, 235.0f, 48.0f);
+    float w_pur = _hue_weight(hue_deg, 282.0f, 42.0f);
+    float w_mag = _hue_weight(hue_deg, 326.0f, 44.0f);
+
+    float d_hue = (w_red * p_red_h + w_org * p_org_h + w_yel * p_yel_h + w_grn * p_grn_h +
+                   w_aqu * p_aqu_h + w_blu * p_blu_h + w_pur * p_pur_h + w_mag * p_mag_h) * 0.52f;
+
+    float d_sat = (w_red * p_red_s + w_org * p_org_s + w_yel * p_yel_s + w_grn * p_grn_s +
+                   w_aqu * p_aqu_s + w_blu * p_blu_s + w_pur * p_pur_s + w_mag * p_mag_s);
+
+    float d_lum = (w_red * p_red_l + w_org * p_org_l + w_yel * p_yel_l + w_grn * p_grn_l +
+                   w_aqu * p_aqu_l + w_blu * p_blu_l + w_pur * p_pur_l + w_mag * p_mag_l);
+
+    // Skin vector mask centered around warm skin angle (~34 deg in opponent plane) & mid-luma
+    float skin_hue_w = _hue_weight(hue_deg, 34.0f, 26.0f);
+    float skin_lum_w = 1.0f - _clampf(_fabs(luma - 0.36f) * 3.0f, 0.0f, 1.0f);
+    float skin_shield = 1.0f - (p_skin_protect * 0.75f * skin_hue_w * skin_lum_w);
+
+    d_hue *= skin_shield;
+    d_sat *= skin_shield;
+    d_lum *= skin_shield;
+
+    // Rotate chroma vector in opponent plane & scale saturation/luminance
+    float cos_h = _cosf(d_hue);
+    float sin_h = _sqrtf(_fmaxf(0.0f, 1.0f - cos_h * cos_h)) * (d_hue >= 0.0f ? 1.0f : -1.0f);
+
+    float dr = p_R - luma;
+    float dg = p_G - luma;
+    float db = p_B - luma;
+
+    float sat_mult = _fmaxf(0.0f, 1.0f + d_sat * 0.85f);
+
+    // Hue rotation via orthogonal chroma basis + saturation scaling
+    float rot_r = (dr * cos_h - (dg - db) * 0.57735f * sin_h) * sat_mult;
+    float rot_g = (dg * cos_h - (db - dr) * 0.57735f * sin_h) * sat_mult;
+    float rot_b = (db * cos_h - (dr - dg) * 0.57735f * sin_h) * sat_mult;
+
+    float chroma_norm = _clampf(chroma * 3.5f, 0.0f, 1.0f);
+    float new_luma = luma + (d_lum * 0.14f * chroma_norm);
+
+    return make_float3(new_luma + rot_r, new_luma + rot_g, new_luma + rot_b);
+}
