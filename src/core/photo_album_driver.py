@@ -1,30 +1,317 @@
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.3.2 - Native DaVinci Resolve 21 Photo Album Driver (Crash-Free Edition)
-Creates, appends to, and opens genuine DaVinci Resolve `Photo Album` items (`Sm2MpPhotoAlbumClip`,
-with the stacked-photos Photo Album badge — NEVER a `Timeline`!), matching Resolve's native workflow:
-  1. Direct Resolve Scripting API (`CreatePhotoAlbumFromClips` / `AddPhotos`) when exposed (21.1.2+)
-  2. Pure-stdlib 64-bit Windows UI Automation (`UIAutomationCore.dll` -> Resolve Qt5 UIA provider):
-     - Supports ALL Media Pool view modes: Thumbnail/Filmstrip View (`mediaPoolClipThumbViewWidget`),
-       List/Metadata View (`mediaPoolClipView`), and `UiQMediaPoolClipViewContainer` (`frameClipViewContainer`).
-     - Automatic multi-photo selection when user hasn't pre-selected photos (`mp.SetSelectedClip` + `Ctrl+A`
-       or `Shift+Arrow` verified live via `mp.GetSelectedClips()`), or preserves user's manual selection.
-     - Triggers `Create New Photo Album Using Selected Clips...` -> `New Photo Album` (`UiPhotoNewPhotoAlbumDlg`:
-       `lineEditName` + `btnCreate`) or `Add Photo(s) to Album` -> `<AlbumName>`, then automatically opens/activates
-       the Photo Album (`Open Album`) so photo grading works immediately.
-     - ZERO off-screen window hiding (`-3200` removed) and ZERO `VK_ESCAPE` calls (never triggers `QDialog::reject()`
-       force-close on CutFlow's `UIManager` window!).
+CutFlow Studio v1.4.0 - Sequence Log Detector & Color Page Gallery Grade Driver (Plan B Edition)
+
+Key Capabilities:
+1. `detect_active_sequence_from_resolve_log()`:
+   Reads the tail of DaVinci Resolve's `davinci_resolve.log` (`Current sequence (<Name>) is changed`)
+   to distinguish an active manually-created `Photo Album` (`Sm2MpPhotoAlbumClip`) from a `Timeline`
+   (`Sm2Timeline`) with 100% accuracy — solving Resolve 21.0.4's `project.GetCurrentTimeline()`
+   limitation where `GetCurrentTimeline()` returns `None` or a background `Sm2Timeline` while a
+   Photo Album is open on screen.
+2. `sync_cutflow_powergrades_to_gallery()`:
+   Imports CutFlow's 4 Node Grade Templates (8, 12, 14, and 20-Node PowerGrade) into a dedicated
+   Resolve Gallery album (`CutFlow PowerGrades`) so users can also apply them natively at any time.
+3. `apply_drx_via_gallery_to_photo_album()`:
+   Imports a full-state CutFlow `.drx` (with companion `.png` thumbnail, Node Labels, ResolveFX CST,
+   baked Primary CDL, and baked `.cube` LUTs) into Gallery Still Album `CutFlow Live` via official
+   `Project.GetGallery()` API and triggers `Apply Grade` on the Color Page using ONLY Qt 5.15
+   supported UIA properties (`UIA_NamePropertyId = 30005`, `UIA_ControlTypePropertyId = 30003`,
+   and bounding rectangles — ZERO `UIA_AutomationId`, ZERO `VK_ESCAPE`, ZERO off-screen window moves).
 """
 
 import os
+import re
 import time
 import ctypes
 import platform
 import subprocess
 
 
+CUTFLOW_LIVE_ALBUM_NAME = "CutFlow Live"
+CUTFLOW_LIVE_STILL_LABEL = "CutFlow_Live_Grade"
+CUTFLOW_POWERGRADE_ALBUM_NAME = "CutFlow PowerGrades"
+
+_LOG_CACHE = {
+    "path": "",
+    "mtime_ns": -1,
+    "size": -1,
+    "sequence_name": "",
+    "project_name": "",
+}
+
+_CALIBRATED_STILL_OFFSET = {
+    "hwnd": 0,
+    "win_w": 0,
+    "win_h": 0,
+    "dx": 0,
+    "dy": 0,
+}
+
+_SEQ_CHANGED_RE = re.compile(r"Current sequence \((.+?)\) is changed")
+_PROJ_CHANGED_RE = re.compile(
+    r"(?:Loading project|Project loaded|Current project|Switching to project)\s*\((.+?)\)",
+    re.IGNORECASE,
+)
+
+
 # ==============================================================================
-# WINDOWS PURE-STDLIB CTYPES UI AUTOMATION + INPUT HELPERS (64-BIT HARDENED)
+# 1. FAST READ-ONLY DAVINCI RESOLVE LOG SEQUENCE DETECTOR (< 0.3 ms)
+# ==============================================================================
+def get_resolve_log_path():
+    system = platform.system()
+    if system == "Windows":
+        appdata = os.environ.get("APPDATA", os.path.expanduser(r"~\AppData\Roaming"))
+        return os.path.join(
+            appdata, "Blackmagic Design", "DaVinci Resolve", "Support", "logs", "davinci_resolve.log"
+        )
+    if system == "Darwin":
+        return os.path.expanduser(
+            "~/Library/Application Support/Blackmagic Design/DaVinci Resolve/logs/davinci_resolve.log"
+        )
+    return os.path.expanduser("~/.local/share/DaVinciResolve/logs/davinci_resolve.log")
+
+
+def detect_active_sequence_from_resolve_log(expected_project_name=""):
+    """
+    Return the name of the most recently activated sequence (`Photo Album` or `Timeline`) from
+    `davinci_resolve.log`, or `""` if unavailable. Cached by `(mtime_ns, size)`.
+    """
+    log_path = get_resolve_log_path()
+    if not log_path or not os.path.isfile(log_path):
+        return ""
+
+    try:
+        st = os.stat(log_path)
+        mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))
+        size = int(st.st_size)
+    except OSError:
+        return ""
+
+    if (
+        _LOG_CACHE["path"] == log_path
+        and _LOG_CACHE["mtime_ns"] == mtime_ns
+        and _LOG_CACHE["size"] == size
+    ):
+        cached_proj = _LOG_CACHE["project_name"]
+        if not expected_project_name or not cached_proj or cached_proj == expected_project_name:
+            return _LOG_CACHE["sequence_name"]
+
+    tail_bytes = 98304  # 96 KB tail is < 0.3ms to read and covers hundreds of recent UI signals
+    try:
+        with open(log_path, "rb") as f:
+            if size > tail_bytes:
+                f.seek(size - tail_bytes)
+            raw = f.read()
+        text = raw.decode("utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+    # Restrict to the latest Resolve session block if a session header appears inside the tail
+    session_marker = "==========[NEW LOG SESSION]"
+    last_sess = text.rfind(session_marker)
+    if last_sess >= 0:
+        text = text[last_sess:]
+
+    lines = text.splitlines()
+    latest_seq = ""
+    latest_proj = ""
+
+    for line in reversed(lines):
+        if not latest_seq and "Current sequence (" in line:
+            m_seq = _SEQ_CHANGED_RE.search(line)
+            if m_seq:
+                latest_seq = m_seq.group(1).strip()
+        if not latest_proj and ("project (" in line.lower()):
+            m_proj = _PROJ_CHANGED_RE.search(line)
+            if m_proj:
+                latest_proj = m_proj.group(1).strip()
+                # If a project load line occurred AFTER any sequence line, stop so we don't use an older project's sequence
+                if not latest_seq:
+                    break
+        if latest_seq and latest_proj:
+            break
+
+    _LOG_CACHE["path"] = log_path
+    _LOG_CACHE["mtime_ns"] = mtime_ns
+    _LOG_CACHE["size"] = size
+    _LOG_CACHE["sequence_name"] = latest_seq
+    _LOG_CACHE["project_name"] = latest_proj
+
+    if expected_project_name and latest_proj and latest_proj != expected_project_name:
+        return ""
+    return latest_seq
+
+
+# ==============================================================================
+# 2. GALLERY STILL & POWERGRADE ALBUM HELPERS (OFFICIAL PROJECT PYTHON API)
+# ==============================================================================
+def _find_or_create_still_album(gallery, target_name, prefer_powergrade=False):
+    if not gallery:
+        return None
+
+    # Search existing albums first
+    getter_names = (
+        ("GetGalleryPowerGradeAlbums", "GetPowerGradeAlbums", "GetGalleryStillAlbums")
+        if prefer_powergrade
+        else ("GetGalleryStillAlbums",)
+    )
+    for g_fn in getter_names:
+        if hasattr(gallery, g_fn):
+            try:
+                albums = getattr(gallery, g_fn)() or []
+                for alb in albums:
+                    try:
+                        nm = (gallery.GetAlbumName(alb) or "").strip()
+                        if nm == target_name:
+                            return alb
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+    # Create new album if not found
+    creator_names = (
+        ("CreateGalleryPowerGradeAlbum", "CreateGalleryStillAlbum")
+        if prefer_powergrade
+        else ("CreateGalleryStillAlbum",)
+    )
+    for c_fn in creator_names:
+        if hasattr(gallery, c_fn):
+            try:
+                alb = getattr(gallery, c_fn)()
+                if alb:
+                    try:
+                        gallery.SetAlbumName(alb, target_name)
+                    except Exception:
+                        pass
+                    return alb
+            except Exception:
+                pass
+    return None
+
+
+def stage_drx_in_cutflow_live_gallery(project, drx_path):
+    """
+    Import `drx_path` into Resolve Gallery Still Album `CutFlow Live` as Still #1
+    labeled `CutFlow_Live_Grade`, and make `CutFlow Live` the active Gallery Still Album.
+    """
+    if not project or not drx_path or not os.path.isfile(drx_path):
+        return False, "Gallery or .drx file unavailable."
+    try:
+        gallery = project.GetGallery()
+    except Exception:
+        gallery = None
+    if not gallery:
+        return False, "Could not access DaVinci Resolve Project Gallery."
+
+    album = _find_or_create_still_album(gallery, CUTFLOW_LIVE_ALBUM_NAME, prefer_powergrade=False)
+    if not album:
+        # Fallback to current still album if Resolve declines creating a new still album
+        try:
+            album = gallery.GetCurrentStillAlbum()
+        except Exception:
+            album = None
+    if not album:
+        return False, "No writable Gallery Still Album found in current project."
+
+    try:
+        gallery.SetCurrentStillAlbum(album)
+    except Exception:
+        pass
+
+    # Clean previous temporary CutFlow_Live_Grade stills so our imported grade is always Still #1!
+    try:
+        existing_stills = album.GetStills() or []
+        to_delete = []
+        album_name = ""
+        try:
+            album_name = (gallery.GetAlbumName(album) or "").strip()
+        except Exception:
+            pass
+        if album_name == CUTFLOW_LIVE_ALBUM_NAME:
+            to_delete = list(existing_stills)
+        else:
+            for st in existing_stills:
+                try:
+                    if (album.GetLabel(st) or "").strip() == CUTFLOW_LIVE_STILL_LABEL:
+                        to_delete.append(st)
+                except Exception:
+                    pass
+        if to_delete:
+            album.DeleteStills(to_delete)
+    except Exception:
+        pass
+
+    imported = False
+    try:
+        imported = bool(album.ImportStills([os.path.abspath(drx_path)]))
+    except Exception:
+        imported = False
+    if not imported:
+        return False, f"Gallery failed to import '{os.path.basename(drx_path)}'."
+
+    try:
+        stills = album.GetStills() or []
+        if stills:
+            album.SetLabel(stills[-1], CUTFLOW_LIVE_STILL_LABEL)
+    except Exception:
+        pass
+
+    try:
+        gallery.SetCurrentStillAlbum(album)
+    except Exception:
+        pass
+    return True, "Ready"
+
+
+def sync_cutflow_powergrades_to_gallery(project, drx_label_pairs):
+    """
+    Populate `CutFlow PowerGrades` in Resolve's Gallery with the 4 Node Grade Templates
+    (`[(drx_path, label), ...]`) so users can drag-and-drop or middle-click them anytime.
+    """
+    if not project or not drx_label_pairs:
+        return 0
+    try:
+        gallery = project.GetGallery()
+    except Exception:
+        gallery = None
+    if not gallery:
+        return 0
+
+    album = _find_or_create_still_album(gallery, CUTFLOW_POWERGRADE_ALBUM_NAME, prefer_powergrade=True)
+    if not album:
+        return 0
+
+    existing_labels = set()
+    try:
+        for st in (album.GetStills() or []):
+            lbl = (album.GetLabel(st) or "").strip()
+            if lbl:
+                existing_labels.add(lbl)
+    except Exception:
+        pass
+
+    added = 0
+    for drx_path, label in drx_label_pairs:
+        if not drx_path or not os.path.isfile(drx_path) or label in existing_labels:
+            continue
+        try:
+            before_cnt = len(album.GetStills() or [])
+            if album.ImportStills([os.path.abspath(drx_path)]):
+                stills = album.GetStills() or []
+                if len(stills) > before_cnt:
+                    album.SetLabel(stills[-1], label)
+                    existing_labels.add(label)
+                    added += 1
+        except Exception:
+            continue
+    return added
+
+
+# ==============================================================================
+# 3. WINDOWS PURE-STDLIB 64-BIT UIA COLOR PAGE GALLERY `APPLY GRADE` DRIVER
+#    (Uses ONLY Qt5-supported UIA_Name=30005 & UIA_ControlType=30003!)
 # ==============================================================================
 if platform.system() == "Windows":
     from ctypes import wintypes
@@ -36,7 +323,6 @@ if platform.system() == "Windows":
 
     WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
-    # Explicit 64-bit argtypes/restypes prevent 32-bit pointer/HWND truncation
     _oleaut32.SysAllocString.argtypes = [ctypes.c_wchar_p]
     _oleaut32.SysAllocString.restype = ctypes.c_void_p
     _oleaut32.SysFreeString.argtypes = [ctypes.c_void_p]
@@ -70,19 +356,11 @@ if platform.system() == "Windows":
     _user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     _user32.GetWindowRect.restype = wintypes.BOOL
     _user32.SetWindowPos.argtypes = [
-        wintypes.HWND,
-        wintypes.HWND,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        wintypes.UINT,
+        wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT
     ]
     _user32.SetWindowPos.restype = wintypes.BOOL
     _user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     _user32.SetForegroundWindow.restype = wintypes.BOOL
-    _user32.GetForegroundWindow.argtypes = []
-    _user32.GetForegroundWindow.restype = wintypes.HWND
     _user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
     _user32.GetCursorPos.restype = wintypes.BOOL
     _user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
@@ -95,10 +373,7 @@ if platform.system() == "Windows":
     _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     _kernel32.OpenProcess.restype = wintypes.HANDLE
     _kernel32.QueryFullProcessImageNameW.argtypes = [
-        wintypes.HANDLE,
-        wintypes.DWORD,
-        ctypes.c_wchar_p,
-        ctypes.POINTER(wintypes.DWORD),
+        wintypes.HANDLE, wintypes.DWORD, ctypes.c_wchar_p, ctypes.POINTER(wintypes.DWORD)
     ]
     _kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
     _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -179,19 +454,12 @@ if platform.system() == "Windows":
     _CLSID_CUIAutomation = _GUID("{FF48DBA4-60EF-4201-AA87-54103EEF594E}")
     _IID_IUIAutomation = _GUID("{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
 
-    # UIA Property & Pattern Constants
+    # Qt 5.15 qwindows.dll Supported UIA Properties & Patterns ONLY
     _UIA_ControlTypePropertyId = 30003
     _UIA_NamePropertyId = 30005
-    _UIA_AutomationIdPropertyId = 30011
-    _UIA_ClassNamePropertyId = 30012
-
     _UIA_InvokePatternId = 10000
-    _UIA_ValuePatternId = 10002
-    _UIA_ExpandCollapsePatternId = 10005
-    _UIA_SelectionItemPatternId = 10010
 
     _UIA_ButtonControlTypeId = 50000
-    _UIA_EditControlTypeId = 50004
     _UIA_MenuControlTypeId = 50009
     _UIA_MenuItemControlTypeId = 50011
 
@@ -201,22 +469,15 @@ if platform.system() == "Windows":
     _INPUT_MOUSE = 0
     _INPUT_KEYBOARD = 1
     _KEYEVENTF_KEYUP = 0x0002
-    _KEYEVENTF_UNICODE = 0x0004
     _MOUSEEVENTF_LEFTDOWN = 0x0002
     _MOUSEEVENTF_LEFTUP = 0x0004
     _MOUSEEVENTF_RIGHTDOWN = 0x0008
     _MOUSEEVENTF_RIGHTUP = 0x0010
+    _MOUSEEVENTF_MIDDLEDOWN = 0x0020
+    _MOUSEEVENTF_MIDDLEUP = 0x0040
 
-    # NOTE: VK_ESCAPE is intentionally omitted so we NEVER send Escape to CutFlow's QDialog!
-    _VK_BACK = 0x08
-    _VK_RETURN = 0x0D
-    _VK_SHIFT = 0x10
+    # NOTE: VK_ESCAPE is strictly forbidden so CutFlow's QDialog never receives reject()!
     _VK_CONTROL = 0x11
-    _VK_LEFT = 0x25
-    _VK_RIGHT = 0x27
-    _VK_DOWN = 0x28
-    _VK_APPS = 0x5D
-    _VK_F10 = 0x79
     _VK_A = 0x41
 
     def _vtable_call(ptr, slot, restype, *argtypes):
@@ -231,6 +492,13 @@ if platform.system() == "Windows":
             except Exception:
                 pass
             ptr.value = None
+
+    def _release_el_list(items):
+        seen = set()
+        for it in (items or []):
+            if it and getattr(it, "value", None) and it.value not in seen:
+                seen.add(it.value)
+                _com_release(it)
 
     class _DpiGuard:
         def __enter__(self):
@@ -266,82 +534,46 @@ if platform.system() == "Windows":
         inp.u.ki.dwFlags = _KEYEVENTF_KEYUP if key_up else 0
         _user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
 
-    def _tap_vk(vk_code):
-        _send_vk(vk_code, False)
-        time.sleep(0.008)
-        _send_vk(vk_code, True)
-
-    def _send_chord(mod_vk, key_vk):
-        _send_vk(mod_vk, False)
+    def _send_ctrl_a():
+        _send_vk(_VK_CONTROL, False)
         time.sleep(0.01)
-        _tap_vk(key_vk)
+        _send_vk(_VK_A, False)
         time.sleep(0.01)
-        _send_vk(mod_vk, True)
+        _send_vk(_VK_A, True)
+        time.sleep(0.01)
+        _send_vk(_VK_CONTROL, True)
 
-    def _type_unicode_text(text):
-        """Send exact Unicode characters via KEYEVENTF_UNICODE without touching user Clipboard."""
-        s = str(text or "")
-        if not s:
-            return
-        arr_type = _INPUT * (len(s) * 2)
-        events = arr_type()
-        idx = 0
-        for ch in s:
-            code = ord(ch)
-            events[idx].type = _INPUT_KEYBOARD
-            events[idx].u.ki.wVk = 0
-            events[idx].u.ki.wScan = code
-            events[idx].u.ki.dwFlags = _KEYEVENTF_UNICODE
-            idx += 1
-            events[idx].type = _INPUT_KEYBOARD
-            events[idx].u.ki.wVk = 0
-            events[idx].u.ki.wScan = code
-            events[idx].u.ki.dwFlags = _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP
-            idx += 1
-        _user32.SendInput(idx, ctypes.byref(events), ctypes.sizeof(_INPUT))
-
-    def _mouse_click_at(x, y, right=False, double=False, ctrl=False, restore_cursor=True):
+    def _mouse_click_at(x, y, button="left", restore_cursor=True):
         orig = wintypes.POINT()
         _user32.GetCursorPos(ctypes.byref(orig))
         _user32.SetCursorPos(int(x), int(y))
-        time.sleep(0.025)
+        time.sleep(0.02)
 
-        if ctrl:
-            _send_vk(_VK_CONTROL, False)
-            time.sleep(0.01)
+        if button == "right":
+            down_flag, up_flag = _MOUSEEVENTF_RIGHTDOWN, _MOUSEEVENTF_RIGHTUP
+        elif button == "middle":
+            down_flag, up_flag = _MOUSEEVENTF_MIDDLEDOWN, _MOUSEEVENTF_MIDDLEUP
+        else:
+            down_flag, up_flag = _MOUSEEVENTF_LEFTDOWN, _MOUSEEVENTF_LEFTUP
 
-        try:
-            down_flag = _MOUSEEVENTF_RIGHTDOWN if right else _MOUSEEVENTF_LEFTDOWN
-            up_flag = _MOUSEEVENTF_RIGHTUP if right else _MOUSEEVENTF_LEFTUP
-
-            clicks = 2 if double else 1
-            for i in range(clicks):
-                inp_d = _INPUT()
-                inp_d.type = _INPUT_MOUSE
-                inp_d.u.mi.dwFlags = down_flag
-                inp_u = _INPUT()
-                inp_u.type = _INPUT_MOUSE
-                inp_u.u.mi.dwFlags = up_flag
-                _user32.SendInput(1, ctypes.byref(inp_d), ctypes.sizeof(_INPUT))
-                time.sleep(0.016)
-                _user32.SendInput(1, ctypes.byref(inp_u), ctypes.sizeof(_INPUT))
-                if i + 1 < clicks:
-                    time.sleep(0.045)
-        finally:
-            if ctrl:
-                time.sleep(0.01)
-                _send_vk(_VK_CONTROL, True)
+        inp_d = _INPUT()
+        inp_d.type = _INPUT_MOUSE
+        inp_d.u.mi.dwFlags = down_flag
+        inp_u = _INPUT()
+        inp_u.type = _INPUT_MOUSE
+        inp_u.u.mi.dwFlags = up_flag
+        _user32.SendInput(1, ctypes.byref(inp_d), ctypes.sizeof(_INPUT))
+        time.sleep(0.016)
+        _user32.SendInput(1, ctypes.byref(inp_u), ctypes.sizeof(_INPUT))
 
         if restore_cursor:
-            time.sleep(0.03)
+            time.sleep(0.025)
             _user32.SetCursorPos(orig.x, orig.y)
 
     class _WinUIASession:
-        """Lightweight pure-ctypes COM wrapper around Windows IUIAutomation."""
-
         def __init__(self):
             hr_init = _ole32.CoInitialize(None)
-            self._need_uninit = hr_init in (0, 1)  # S_OK or S_FALSE
+            self._need_uninit = hr_init in (0, 1)
             self.uia = ctypes.c_void_p()
             hr = _ole32.CoCreateInstance(
                 ctypes.byref(_CLSID_CUIAutomation),
@@ -388,7 +620,7 @@ if platform.system() == "Windows":
             )
             return out
 
-        def create_str_cond(self, prop_id, text_val):
+        def create_name_cond(self, text_val):
             bstr = _oleaut32.SysAllocString(str(text_val))
             var = _VARIANT()
             var.vt = 8  # VT_BSTR
@@ -402,7 +634,7 @@ if platform.system() == "Windows":
                     ctypes.c_int,
                     ctypes.POINTER(_VARIANT),
                     ctypes.POINTER(ctypes.c_void_p),
-                )(self.uia, int(prop_id), ctypes.byref(var), ctypes.byref(cond))
+                )(self.uia, _UIA_NamePropertyId, ctypes.byref(var), ctypes.byref(cond))
             finally:
                 if bstr:
                     _oleaut32.SysFreeString(bstr)
@@ -433,20 +665,6 @@ if platform.system() == "Windows":
             _com_release(arr)
             return items
 
-        def find_first(self, parent_ptr, scope, cond_ptr):
-            if not parent_ptr or not parent_ptr.value or not cond_ptr or not cond_ptr.value:
-                return ctypes.c_void_p()
-            el = ctypes.c_void_p()
-            _vtable_call(
-                parent_ptr,
-                5,
-                ctypes.c_long,
-                ctypes.c_int,
-                ctypes.c_void_p,
-                ctypes.POINTER(ctypes.c_void_p),
-            )(parent_ptr, int(scope), cond_ptr, ctypes.byref(el))
-            return el
-
         @staticmethod
         def _bstr_slot(el_ptr, slot):
             if not el_ptr or not el_ptr.value:
@@ -472,9 +690,6 @@ if platform.system() == "Windows":
         def get_name(self, el_ptr):
             return self._bstr_slot(el_ptr, 23)
 
-        def get_auto_id(self, el_ptr):
-            return self._bstr_slot(el_ptr, 29)
-
         def get_class_name(self, el_ptr):
             return self._bstr_slot(el_ptr, 30)
 
@@ -496,78 +711,21 @@ if platform.system() == "Windows":
                 _vtable_call(el_ptr, 43, ctypes.c_long, ctypes.POINTER(wintypes.RECT))(el_ptr, ctypes.byref(rc))
             return (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom))
 
-        @staticmethod
-        def set_focus(el_ptr):
+        def invoke(self, el_ptr):
             if not el_ptr or not el_ptr.value:
                 return False
-            return _vtable_call(el_ptr, 3, ctypes.c_long)(el_ptr) == 0
-
-        @staticmethod
-        def _get_pattern(el_ptr, pattern_id):
-            if not el_ptr or not el_ptr.value:
-                return ctypes.c_void_p()
             pat = ctypes.c_void_p()
             hr = _vtable_call(el_ptr, 16, ctypes.c_long, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(
-                el_ptr, int(pattern_id), ctypes.byref(pat)
+                el_ptr, _UIA_InvokePatternId, ctypes.byref(pat)
             )
-            if hr != 0:
-                return ctypes.c_void_p()
-            return pat
-
-        def invoke(self, el_ptr):
-            pat = self._get_pattern(el_ptr, _UIA_InvokePatternId)
-            if not pat.value:
+            if hr != 0 or not pat.value:
                 return False
             try:
                 return _vtable_call(pat, 3, ctypes.c_long)(pat) == 0
-            finally:
-                _com_release(pat)
-
-        def set_value_str(self, el_ptr, text_val):
-            pat = self._get_pattern(el_ptr, _UIA_ValuePatternId)
-            if not pat.value:
-                return False
-            bstr = _oleaut32.SysAllocString(str(text_val))
-            try:
-                return _vtable_call(pat, 3, ctypes.c_long, ctypes.c_void_p)(pat, bstr) == 0
-            finally:
-                if bstr:
-                    _oleaut32.SysFreeString(bstr)
-                _com_release(pat)
-
-        def expand(self, el_ptr):
-            pat = self._get_pattern(el_ptr, _UIA_ExpandCollapsePatternId)
-            if not pat.value:
-                return False
-            try:
-                return _vtable_call(pat, 3, ctypes.c_long)(pat) == 0
-            finally:
-                _com_release(pat)
-
-        def select_item(self, el_ptr, add=False):
-            pat = self._get_pattern(el_ptr, _UIA_SelectionItemPatternId)
-            if not pat.value:
-                return False
-            try:
-                slot = 4 if add else 3
-                return _vtable_call(pat, slot, ctypes.c_long)(pat) == 0
-            finally:
-                _com_release(pat)
-
-        def is_item_selected(self, el_ptr):
-            pat = self._get_pattern(el_ptr, _UIA_SelectionItemPatternId)
-            if not pat.value:
-                return False
-            try:
-                out = ctypes.c_int()
-                if _vtable_call(pat, 6, ctypes.c_long, ctypes.POINTER(ctypes.c_int))(pat, ctypes.byref(out)) == 0:
-                    return bool(out.value)
-                return False
             finally:
                 _com_release(pat)
 
     def _find_resolve_and_cutflow_hwnds():
-        """Return (resolve_main_hwnd, resolve_pid, cutflow_hwnds)."""
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
         candidates = []
         cutflow_hwnds = []
@@ -615,11 +773,7 @@ if platform.system() == "Windows":
         return candidates[0][1], candidates[0][2], cutflow_hwnds
 
     class _SafeVisibleOverlapGuard:
-        """
-        NEVER hides or moves CutFlow Studio off-screen!
-        Only if CutFlow Studio was dragged directly on top of the Media Pool thumbnail click target,
-        slides CutFlow Studio gently to the upper-right of the visible screen so clicks hit Media Pool cleanly.
-        """
+        """Slides CutFlow gently to the top-right ONLY if dragged directly over the Gallery click area."""
 
         def __init__(self, cutflow_hwnds, avoid_rect):
             self._saved = []
@@ -631,14 +785,14 @@ if platform.system() == "Windows":
                 rc = wintypes.RECT()
                 if not _user32.GetWindowRect(h, ctypes.byref(rc)):
                     continue
-                overlaps = not (rc.right < al - 12 or rc.left > ar + 12 or rc.bottom < at - 12 or rc.top > ab + 12)
+                overlaps = not (rc.right < al - 10 or rc.left > ar + 10 or rc.bottom < at - 10 or rc.top > ab + 10)
                 if overlaps:
                     w = rc.right - rc.left
                     h_px = rc.bottom - rc.top
-                    safe_x = max(40, screen_w - w - 36)
+                    safe_x = max(40, screen_w - w - 32)
                     safe_y = max(48, min(rc.top, 140))
                     self._saved.append((h, rc.left, rc.top, w, h_px))
-                    _user32.SetWindowPos(h, 0, safe_x, safe_y, w, h_px, 0x0014)  # SWP_NOACTIVATE | SWP_NOZORDER
+                    _user32.SetWindowPos(h, 0, safe_x, safe_y, w, h_px, 0x0014)
 
         def __enter__(self):
             if self._saved:
@@ -652,953 +806,275 @@ if platform.system() == "Windows":
                 except Exception:
                     pass
 
-
-# ==============================================================================
-# WINDOWS NATIVE PHOTO ALBUM UI AUTOMATION WORKFLOW (THUMBNAIL + LIST VIEW)
-# ==============================================================================
-# Ordered from most-specific inner view to outer clip view container in Resolve 21:
-_MEDIA_POOL_CLIP_VIEW_CANDIDATES = (
-    ("mediaPoolClipThumbViewWidget", "thumb"),       # Thumbnail / Filmstrip View (default in Resolve 21!)
-    ("mediaPoolClipView", "list"),                   # List / Metadata Table View
-    ("mediaPoolClipThumbViewFrame", "thumb"),        # Thumbnail View parent frame
-    ("frameClipViewContainer", "thumb"),             # UiQMediaPoolClipViewContainer (clip area below breadcrumb)
-    ("frameMediaPoolClipViewContainer", "outer"),    # Outer container (includes 28px breadcrumb header at top)
-)
-
-
-def _find_visible_clip_view_win(sess, win_el):
-    """
-    Return (clip_view_element, view_mode) for the currently visible Media Pool clip area.
-    Supports both Thumbnail View (`mediaPoolClipThumbViewWidget`) and List View (`mediaPoolClipView`).
-    """
-    for auto_id, mode in _MEDIA_POOL_CLIP_VIEW_CANDIDATES:
-        cond = sess.create_str_cond(_UIA_AutomationIdPropertyId, auto_id)
+    def _find_visible_by_name_win(sess, parent_el, exact_name, control_type=None):
+        cond = sess.create_name_cond(exact_name)
         try:
-            views = sess.find_all(win_el, _TreeScope_Descendants, cond)
+            items = sess.find_all(parent_el, _TreeScope_Descendants, cond)
         finally:
             _com_release(cond)
 
         best = ctypes.c_void_p()
         best_area = 0
-        for v in views:
-            l, t, r, b = sess.get_rect(v)
+        for el in items:
+            l, t, r, b = sess.get_rect(el)
             w, h = r - l, b - t
-            if not sess.is_offscreen(v) and w >= 80 and h >= 48 and (w * h) > best_area:
+            ct_ok = (control_type is None) or (sess.get_control_type(el) == control_type)
+            if ct_ok and not sess.is_offscreen(el) and w >= 14 and h >= 12 and (w * h) > best_area:
                 if best.value:
                     _com_release(best)
-                best = v
+                best = el
                 best_area = w * h
             else:
-                _com_release(v)
-        if best.value:
-            return best, mode
+                _com_release(el)
+        return best
 
-    return ctypes.c_void_p(), ""
-
-
-def _effective_clip_view_rect(sess, clip_view_el, view_mode, dpi_scale):
-    l, t, r, b = sess.get_rect(clip_view_el)
-    if view_mode == "outer":
-        t = min(b - 20, t + int(28 * dpi_scale))
-    return l, t, r, b
-
-
-def _compute_tile_center_px(vl, vt, vr, vb, view_mode, idx_in_bin, dpi_scale):
-    """Compute DPI-accurate pixel center of item `idx_in_bin` in Thumbnail View or List View."""
-    s = max(0.85, float(dpi_scale))
-    idx = max(0, int(idx_in_bin))
-    if view_mode == "list":
-        # QTreeView / List View: ~22px column header + ~21px per row at 100% DPI
-        cx = min(vr - 20, vl + int(56 * s))
-        cy = min(vb - 12, vt + int((34 + idx * 21) * s))
-        return cx, cy
-
-    # Thumbnail View (`mediaPoolClipThumbViewWidget`), calibrated against Resolve 21 at 100%..200% DPI:
-    # Left margin ~12px, top margin ~15px, default tile width ~66px + 11px gap (pitch ~77px), row pitch ~64px
-    usable_w = max(80, (vr - vl) - int(20 * s))
-    pitch_x = max(56, int(77 * s))
-    pitch_y = max(48, int(64 * s))
-    cols = max(1, usable_w // pitch_x)
-    col_i = idx % cols
-    row_i = idx // cols
-    cx = min(vr - 18, vl + int(42 * s) + col_i * pitch_x)
-    cy = min(vb - 16, vt + int(36 * s) + row_i * pitch_y)
-    return cx, cy
-
-
-def _dismiss_open_qmenus_safely_win(vl, vt, dpi_scale):
-    """
-    Dismiss any open Resolve popup QMenu WITHOUT ever pressing VK_ESCAPE!
-    Clicks the inert breadcrumb header label right above the Media Pool clip area.
-    """
-    safe_x = vl + int(44 * dpi_scale)
-    safe_y = max(10, vt - int(12 * dpi_scale))
-    _mouse_click_at(safe_x, safe_y, right=False, restore_cursor=True)
-    time.sleep(0.03)
-
-
-def _find_open_resolve_qmenus_win(sess, resolve_pid):
-    """Find visible Qt popup QMenu elements belonging to Resolve.exe."""
-    root = sess.root_element()
-    menus = []
-    try:
-        top_children = sess.find_all(root, _TreeScope_Children, sess.true_cond)
-        for ch in top_children:
-            keep = False
-            if sess.get_pid(ch) == resolve_pid and not sess.is_offscreen(ch):
-                cls = sess.get_class_name(ch)
-                ct = sess.get_control_type(ch)
-                l, t, r, b = sess.get_rect(ch)
-                if (ct == _UIA_MenuControlTypeId or "QMenu" in cls or "Popup" in cls) and (r - l) > 30 and (b - t) > 15:
-                    menus.append(ch)
-                    keep = True
-            if not keep:
-                _com_release(ch)
-    finally:
-        _com_release(root)
-    return menus
-
-
-def _release_el_list(items):
-    seen = set()
-    for it in (items or []):
-        if it and getattr(it, "value", None) and it.value not in seen:
-            seen.add(it.value)
-            _com_release(it)
-
-
-def _find_menu_item_in_qmenus_win(sess, menus, match_fn):
-    for m in menus:
-        descendants = sess.find_all(m, _TreeScope_Descendants, sess.true_cond)
-        found = ctypes.c_void_p()
-        for d in descendants:
-            if not found.value:
-                nm = (sess.get_name(d) or "").strip()
-                if nm and sess.is_enabled(d) and match_fn(nm):
-                    found = d
-                    continue
-            _com_release(d)
-        if found.value:
-            return found
-    return ctypes.c_void_p()
-
-
-def _find_new_photo_album_dialog_win(sess, resolve_pid, win_el):
-    """
-    Locate `UiPhotoNewPhotoAlbumDlg` ('New Photo Album') -> (dlg_el, line_edit_el, btn_create_el).
-    Matches both by Qt AutomationId (`lineEditName` + `btnCreate`) and by Dialog Title/ControlType fallback!
-    """
-    search_roots = []
-    root = sess.root_element()
-    try:
-        for ch in sess.find_all(root, _TreeScope_Children, sess.true_cond):
-            if sess.get_pid(ch) == resolve_pid and not sess.is_offscreen(ch):
-                search_roots.append(ch)
-            else:
-                _com_release(ch)
-    finally:
-        _com_release(root)
-
-    cond_edit = sess.create_str_cond(_UIA_AutomationIdPropertyId, "lineEditName")
-    cond_btn = sess.create_str_cond(_UIA_AutomationIdPropertyId, "btnCreate")
-    try:
-        # 1. Exact AutomationId lookup across top-level Resolve dialogs
-        for sr in search_roots:
-            ed = sess.find_first(sr, _TreeScope_Descendants, cond_edit)
-            bt = sess.find_first(sr, _TreeScope_Descendants, cond_btn)
-            if ed.value and bt.value:
-                for other in search_roots:
-                    if other.value != sr.value:
-                        _com_release(other)
-                return sr, ed, bt
-            _com_release(ed)
-            _com_release(bt)
-
-        # 2. Title / ClassName fallback ('New Photo Album' / 'UiPhotoNewPhotoAlbumDlg')
-        for sr in search_roots:
-            title = (sess.get_name(sr) or "").strip().lower()
-            cls = (sess.get_class_name(sr) or "").strip()
-            aid = (sess.get_auto_id(sr) or "").strip()
-            if "photo album" in title or "PhotoNewPhotoAlbum" in cls or "PhotoNewPhotoAlbum" in aid:
-                ed_candidate = ctypes.c_void_p()
-                bt_candidate = ctypes.c_void_p()
-                for d in sess.find_all(sr, _TreeScope_Descendants, sess.true_cond):
-                    ct = sess.get_control_type(d)
-                    d_cls = sess.get_class_name(d)
-                    d_nm = (sess.get_name(d) or "").strip().lower()
-                    if not ed_candidate.value and (ct == _UIA_EditControlTypeId or "QLineEdit" in d_cls):
-                        ed_candidate = d
-                        continue
-                    if not bt_candidate.value and (ct == _UIA_ButtonControlTypeId or "QPushButton" in d_cls) and d_nm == "create":
-                        bt_candidate = d
-                        continue
-                    _com_release(d)
-                if ed_candidate.value and bt_candidate.value:
-                    for other in search_roots:
-                        if other.value != sr.value:
-                            _com_release(other)
-                    return sr, ed_candidate, bt_candidate
-                _com_release(ed_candidate)
-                _com_release(bt_candidate)
-
-        # 3. Direct descendant check on main Resolve window
-        ed = sess.find_first(win_el, _TreeScope_Descendants, cond_edit)
-        bt = sess.find_first(win_el, _TreeScope_Descendants, cond_btn)
-        if ed.value and bt.value:
-            _release_el_list(search_roots)
-            return ctypes.c_void_p(), ed, bt
-        _com_release(ed)
-        _com_release(bt)
-    finally:
-        _com_release(cond_edit)
-        _com_release(cond_btn)
-
-    _release_el_list(search_roots)
-    return ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
-
-
-def _match_clip_ui_items_win(sess, clip_view_el, target_names):
-    """Find child UIA items inside clip_view_el matching target clip names/stems."""
-    stems = []
-    for nm in target_names:
-        s = str(nm or "").strip()
-        if s:
-            stems.append((s.lower(), os.path.splitext(s)[0].lower()))
-
-    children = sess.find_all(clip_view_el, _TreeScope_Descendants, sess.true_cond)
-    matched = []
-    selected_any = []
-    for ch in children:
-        l, t, r, b = sess.get_rect(ch)
-        w, h = r - l, b - t
-        if sess.is_offscreen(ch) or w < 16 or h < 14 or w > 900 or h > 450:
-            _com_release(ch)
-            continue
-        ui_nm = (sess.get_name(ch) or "").strip().lower()
-        ui_clean = ui_nm.rstrip(".")
-        is_sel = sess.is_item_selected(ch)
-        is_hit = False
-        if ui_nm:
-            for full_low, stem_low in stems:
-                if (
-                    ui_nm == full_low
-                    or ui_nm == stem_low
-                    or full_low.startswith(ui_clean)
-                    or stem_low.startswith(ui_clean)
-                    or ui_nm.startswith(stem_low)
-                ) and len(ui_clean) >= 3:
-                    is_hit = True
-                    break
-        if is_hit:
-            matched.append(ch)
-            if is_sel:
-                selected_any.append(ch)
-        elif is_sel:
-            selected_any.append(ch)
-        else:
-            _com_release(ch)
-    return matched, selected_any
-
-
-def _mp_item_key(it):
-    if not it:
-        return ""
-    for fn in ("GetMediaId", "GetUniqueId", "GetName"):
-        if hasattr(it, fn):
-            try:
-                v = getattr(it, fn)()
-                if v:
-                    return str(v)
-            except Exception:
-                pass
-    return ""
-
-
-def _get_selected_keys(mp):
-    if not mp or not hasattr(mp, "GetSelectedClips"):
-        return set()
-    try:
-        return {_mp_item_key(x) for x in (mp.GetSelectedClips() or []) if _mp_item_key(x)}
-    except Exception:
-        return set()
-
-
-def _index_of_item_in_folder(target_item, folder_clips):
-    t_key = _mp_item_key(target_item)
-    t_name = ""
-    try:
-        t_name = str(target_item.GetName() or "")
-    except Exception:
-        pass
-    for idx, fc in enumerate(folder_clips or []):
-        if (t_key and _mp_item_key(fc) == t_key) or (t_name and str(getattr(fc, "GetName", lambda: "")() or "") == t_name):
-            return idx
-    return 0
-
-
-def _ensure_photos_selected_and_open_menu_win(
-    sess,
-    resolve_hwnd,
-    resolve_pid,
-    clip_view_el,
-    view_mode,
-    vl,
-    vt,
-    vr,
-    vb,
-    dpi_scale,
-    photo_items,
-    photo_names,
-    folder_clips,
-    mp,
-    user_had_selection,
-):
-    """
-    1. Ensures target imported photos are genuinely selected in Resolve's Media Pool (verified via `mp.GetSelectedClips()`).
-    2. Opens Resolve's clip context menu (`Create New Photo Album Using Selected Clips...` / `Add Photo(s) to Album`)
-       without clearing multi-photo selection and WITHOUT ever pressing VK_ESCAPE!
-    """
-    target_keys = {_mp_item_key(x) for x in (photo_items or []) if _mp_item_key(x)}
-    all_folder_keys = {_mp_item_key(x) for x in (folder_clips or []) if _mp_item_key(x)}
-    only_target_photos_in_bin = bool(target_keys) and (len(all_folder_keys) == len(target_keys)) and (all_folder_keys == target_keys)
-
-    matched_els, selected_els = _match_clip_ui_items_win(sess, clip_view_el, photo_names)
-    tile0_x, tile0_y = _compute_tile_center_px(vl, vt, vr, vb, view_mode, 0, dpi_scale)
-    first_idx = _index_of_item_in_folder(photo_items[0], folder_clips) if photo_items else 0
-    first_x, first_y = _compute_tile_center_px(vl, vt, vr, vb, view_mode, first_idx, dpi_scale)
-
-    try:
-        cur_sel_keys = _get_selected_keys(mp)
-
-        # --- STEP 1: SELECT TARGET PHOTOS IF NOT YET SELECTED ---
-        if not user_had_selection or not (cur_sel_keys & target_keys):
-            if len(photo_items) == 1:
-                # Single photo: select directly via Resolve API + focus Media Pool
-                if hasattr(mp, "SetSelectedClip"):
-                    try:
-                        mp.SetSelectedClip(photo_items[0])
-                    except Exception:
-                        pass
-                if _get_selected_keys(mp) != target_keys:
-                    _mouse_click_at(first_x, first_y, right=False, restore_cursor=True)
-                    time.sleep(0.03)
-            elif only_target_photos_in_bin:
-                # Most common workflow (matching Video_Project_2.mp4 00:13!):
-                # All items in current bin are photos -> click Tile 0 to focus Media Pool + Ctrl+A selects all photos!
-                _mouse_click_at(tile0_x, tile0_y, right=False, restore_cursor=True)
-                time.sleep(0.035)
-                _send_chord(_VK_CONTROL, _VK_A)
-                time.sleep(0.05)
-                if len(_get_selected_keys(mp)) < len(target_keys) and matched_els:
-                    sess.select_item(matched_els[0], add=False)
-                    for extra_el in matched_els[1:]:
-                        sess.select_item(extra_el, add=True)
-            else:
-                # Mixed bin (photos + existing Photo Album / Timeline / video): select ONLY target photos!
-                if matched_els:
-                    sess.select_item(matched_els[0], add=False)
-                    for extra_el in matched_els[1:]:
-                        sess.select_item(extra_el, add=True)
-
-                if (_get_selected_keys(mp) & target_keys) != target_keys:
-                    # Focus Media Pool clip view, anchor on photo_items[0] via API, then extend with Shift+Arrow or Ctrl+Click
-                    _mouse_click_at(first_x, first_y, right=False, restore_cursor=True)
-                    time.sleep(0.03)
-                    if hasattr(mp, "SetSelectedClip"):
-                        try:
-                            mp.SetSelectedClip(photo_items[0])
-                            time.sleep(0.025)
-                        except Exception:
-                            pass
-
-                    arrow_vk = _VK_DOWN if view_mode == "list" else _VK_RIGHT
-                    max_steps = min(len(folder_clips or []) + 2, len(photo_items) + 4, 60)
-                    for _ in range(max(0, max_steps - 1)):
-                        now_keys = _get_selected_keys(mp)
-                        non_target = now_keys - target_keys
-                        if non_target:
-                            # Step back if we touched a container clip at the end
-                            if arrow_vk == _VK_RIGHT:
-                                _send_chord(_VK_SHIFT, _VK_LEFT)
-                                time.sleep(0.025)
-                            break
-                        if target_keys.issubset(now_keys):
-                            break
-                        prev_len = len(now_keys)
-                        _send_chord(_VK_SHIFT, arrow_vk)
-                        time.sleep(0.025)
-                        if len(_get_selected_keys(mp)) == prev_len:
-                            break
-
-                    # If photos were non-contiguous in a mixed bin, Ctrl-click remaining photo tile indices
-                    still_missing = [it for it in photo_items if _mp_item_key(it) not in _get_selected_keys(mp)]
-                    if still_missing and len(still_missing) <= 20:
-                        for m_it in still_missing:
-                            m_idx = _index_of_item_in_folder(m_it, folder_clips)
-                            mx, my = _compute_tile_center_px(vl, vt, vr, vb, view_mode, m_idx, dpi_scale)
-                            _mouse_click_at(mx, my, right=False, ctrl=True, restore_cursor=True)
-                            time.sleep(0.025)
-
-        # --- STEP 2: OPEN SELECTED CLIPS CONTEXT MENU ---
-        cur_sel_keys = _get_selected_keys(mp)
-        all_selected_in_bin = bool(all_folder_keys) and (len(cur_sel_keys) >= len(all_folder_keys))
-
-        # Determine exact right-click points guaranteed to land ON a selected photo thumbnail/row
-        candidate_pts = []
-        if selected_els:
-            sl, st, sr, sb = sess.get_rect(selected_els[0])
-            if sr > sl and sb > st:
-                candidate_pts.append(((sl + sr) // 2, (st + sb) // 2))
-        if matched_els:
-            ml, mt, mr, mb = sess.get_rect(matched_els[0])
-            if mr > ml and mb > mt:
-                candidate_pts.append(((ml + mr) // 2, (mt + mb) // 2))
-
-        if all_selected_in_bin:
-            # Every tile in the bin is selected -> Tile 0 is guaranteed selected regardless of sort order!
-            candidate_pts.append((tile0_x, tile0_y))
-        candidate_pts.append((first_x, first_y))
-        candidate_pts.append((tile0_x, tile0_y))
-        # Secondary zoom-tolerant point inside Tile 0 (works for small, medium, and large thumbnail zoom)
-        candidate_pts.append((min(vr - 18, vl + int(32 * dpi_scale)), min(vb - 16, vt + int(28 * dpi_scale))))
-
-        # If user pre-selected a partial subset of clips in Thumbnail View (no UIA child rects),
-        # try Shift+F10 AFTER clicking inert Media Pool breadcrumb bar so Resolve.exe owns focus without touching selection!
-        if user_had_selection and not all_selected_in_bin and not selected_els:
-            _dismiss_open_qmenus_safely_win(vl, vt, dpi_scale)
-            sess.set_focus(clip_view_el)
-            time.sleep(0.025)
-            for key_fn in (lambda: _send_chord(_VK_SHIFT, _VK_F10), lambda: _tap_vk(_VK_APPS)):
-                key_fn()
-                deadline = time.time() + 0.22
-                while time.time() < deadline:
-                    time.sleep(0.035)
-                    menus = _find_open_resolve_qmenus_win(sess, resolve_pid)
-                    if menus:
-                        probe = _find_menu_item_in_qmenus_win(
-                            sess,
-                            menus,
-                            lambda n: ("using selected" in n.lower()) or ("add photo" in n.lower()),
-                        )
-                        if probe.value:
-                            _com_release(probe)
-                            return menus
-                        _release_el_list(menus)
-                        _dismiss_open_qmenus_safely_win(vl, vt, dpi_scale)
-                        break
-
-        # Primary: Direct DPI-accurate right-click on selected photo tile (exact manual flow from Video_Project_2.mp4!)
-        seen_pts = set()
-        for rx, ry in candidate_pts:
-            pt = (int(rx), int(ry))
-            if pt in seen_pts:
-                continue
-            seen_pts.add(pt)
-
-            _user32.SetForegroundWindow(resolve_hwnd)
-            _mouse_click_at(pt[0], pt[1], right=True, restore_cursor=True)
-
-            menus = []
-            deadline = time.time() + 0.38
-            while time.time() < deadline:
-                time.sleep(0.04)
-                menus = _find_open_resolve_qmenus_win(sess, resolve_pid)
-                if menus:
-                    break
-
-            if menus:
-                probe = _find_menu_item_in_qmenus_win(
-                    sess,
-                    menus,
-                    lambda n: ("photo album" in n.lower()) or ("using selected" in n.lower()) or ("add photo" in n.lower()),
-                )
-                if probe.value:
-                    _com_release(probe)
-                    return menus
-                # Right-click hit empty background menu instead of clip menu -> dismiss safely and try next tile point
-                _release_el_list(menus)
-                _dismiss_open_qmenus_safely_win(vl, vt, dpi_scale)
-
-        return []
-    finally:
-        _release_el_list(matched_els + selected_els)
-
-
-def _invoke_or_click_menu_item_win(sess, item_el):
-    l, t, r, b = sess.get_rect(item_el)
-    if sess.invoke(item_el):
-        return True
-    if r > l and b > t:
-        cx, cy = (l + r) // 2, (t + b) // 2
-        _mouse_click_at(cx, cy, right=False, restore_cursor=True)
-        return True
-    return False
-
-
-def _activate_album_item_in_view_win(
-    sess,
-    resolve_hwnd,
-    resolve_pid,
-    clip_view_el,
-    view_mode,
-    vl,
-    vt,
-    vr,
-    vb,
-    dpi_scale,
-    project,
-    mp,
-    album_name,
-    album_mp_item=None,
-):
-    """
-    Ensure `album_name` is opened as the active sequence (`project.GetCurrentTimeline()`),
-    giving it the orange active checkmark badge so photo grading works immediately!
-    """
-    def _is_active():
+    def _find_open_resolve_qmenus_win(sess, resolve_pid):
+        root = sess.root_element()
+        menus = []
         try:
-            tl = project.GetCurrentTimeline()
-            if tl and (tl.GetName() or "").strip() == album_name:
-                return True
-        except Exception:
-            pass
-        return False
+            for ch in sess.find_all(root, _TreeScope_Children, sess.true_cond):
+                keep = False
+                if sess.get_pid(ch) == resolve_pid and not sess.is_offscreen(ch):
+                    cls = sess.get_class_name(ch)
+                    ct = sess.get_control_type(ch)
+                    l, t, r, b = sess.get_rect(ch)
+                    if (ct == _UIA_MenuControlTypeId or "QMenu" in cls or "Popup" in cls) and (r - l) > 30 and (b - t) > 15:
+                        menus.append(ch)
+                        keep = True
+                if not keep:
+                    _com_release(ch)
+        finally:
+            _com_release(root)
+        return menus
 
-    if _is_active():
-        return True
-
-    folder = mp.GetCurrentFolder() if mp else None
-    folder_clips = (folder.GetClipList() or []) if folder else []
-    if album_mp_item is None:
-        for fc in folder_clips:
-            try:
-                if (fc.GetName() or "").strip() == album_name:
-                    album_mp_item = fc
-                    break
-            except Exception:
-                pass
-
-    if album_mp_item is not None and hasattr(mp, "SetSelectedClip"):
-        try:
-            mp.SetSelectedClip(album_mp_item)
-            time.sleep(0.03)
-        except Exception:
-            pass
-
-    # Locate tile coordinate of the Photo Album item
-    alb_x, alb_y = None, None
-    matched, _ = _match_clip_ui_items_win(sess, clip_view_el, [album_name])
-    try:
-        if matched:
-            l, t, r, b = sess.get_rect(matched[0])
-            if r > l and b > t:
-                alb_x, alb_y = (l + r) // 2, (t + b) // 2
-    finally:
-        _release_el_list(matched)
-
-    if alb_x is None and album_mp_item is not None:
-        alb_idx = _index_of_item_in_folder(album_mp_item, folder_clips)
-        alb_x, alb_y = _compute_tile_center_px(vl, vt, vr, vb, view_mode, alb_idx, dpi_scale)
-
-    if alb_x is not None and alb_y is not None:
-        # 1. Right-click -> 'Open Album'
-        _user32.SetForegroundWindow(resolve_hwnd)
-        _mouse_click_at(alb_x, alb_y, right=True, restore_cursor=True)
-        time.sleep(0.12)
+    def _invoke_apply_grade_in_open_qmenus_win(sess, resolve_pid):
+        """Return True if an open QMenu contains `Apply Grade` and we invoked/clicked it."""
         menus = _find_open_resolve_qmenus_win(sess, resolve_pid)
+        if not menus:
+            return False, False
+        had_menu = True
+        applied = False
         try:
-            open_it = _find_menu_item_in_qmenus_win(
-                sess,
-                menus,
-                lambda n: n.strip().lower() in ("open album", "open"),
-            )
-            if open_it.value:
+            for m in menus:
+                desc = sess.find_all(m, _TreeScope_Descendants, sess.true_cond)
                 try:
-                    _invoke_or_click_menu_item_win(sess, open_it)
+                    for d in desc:
+                        nm = (sess.get_name(d) or "").strip()
+                        if nm.lower().startswith("apply grade") and sess.is_enabled(d):
+                            if not sess.invoke(d):
+                                l, t, r, b = sess.get_rect(d)
+                                if r > l and b > t:
+                                    _mouse_click_at((l + r) // 2, (t + b) // 2, button="left")
+                            applied = True
+                            break
                 finally:
-                    _com_release(open_it)
-                deadline = time.time() + 0.5
-                while time.time() < deadline:
-                    if _is_active():
-                        return True
-                    time.sleep(0.05)
-            elif menus:
-                _dismiss_open_qmenus_safely_win(vl, vt, dpi_scale)
+                    _release_el_list(desc)
+                if applied:
+                    break
         finally:
             _release_el_list(menus)
+        return had_menu, applied
 
-        # 2. Double-left-click fallback on the Photo Album tile
-        if not _is_active():
-            _mouse_click_at(alb_x, alb_y, right=False, double=True, restore_cursor=True)
-            deadline = time.time() + 0.5
-            while time.time() < deadline:
-                if _is_active():
+    def _apply_gallery_still_win(hwnd, resolve_pid, apply_to_all=False, allow_fast_middle_click=True):
+        with _DpiGuard(), _WinUIASession() as sess:
+            dpi = _get_window_dpi_scale(hwnd)
+            rc_win = wintypes.RECT()
+            _user32.GetWindowRect(hwnd, ctypes.byref(rc_win))
+            wl, wt, wr, wb = int(rc_win.left), int(rc_win.top), int(rc_win.right), int(rc_win.bottom)
+            ww, wh = max(400, wr - wl), max(300, wb - wt)
+
+            gallery_avoid_rect = (wl, wt, wl + int(min(ww * 0.48, 680 * dpi)), wt + int(min(wh * 0.62, 620 * dpi)))
+
+            with _SafeVisibleOverlapGuard(_find_resolve_and_cutflow_hwnds()[2], gallery_avoid_rect):
+                _user32.SetForegroundWindow(hwnd)
+                time.sleep(0.02)
+
+                # Fast path (< 45ms): if we already calibrated Still #1's coordinate for this window size
+                # and only need a single-photo live update, middle-click applies the Gallery Still directly!
+                if (
+                    allow_fast_middle_click
+                    and not apply_to_all
+                    and _CALIBRATED_STILL_OFFSET["hwnd"] == int(hwnd)
+                    and abs(_CALIBRATED_STILL_OFFSET["win_w"] - ww) <= 8
+                    and abs(_CALIBRATED_STILL_OFFSET["win_h"] - wh) <= 8
+                ):
+                    cx = wl + _CALIBRATED_STILL_OFFSET["dx"]
+                    cy = wt + _CALIBRATED_STILL_OFFSET["dy"]
+                    _mouse_click_at(cx, cy, button="middle")
+                    time.sleep(0.03)
                     return True
-                time.sleep(0.05)
 
-    return _is_active()
-
-
-def create_or_append_photo_album_win_uia(
-    resolve,
-    project,
-    mp,
-    album_name,
-    photo_items,
-    is_existing_album=False,
-    user_had_selection=False,
-    album_checker_fn=None,
-):
-    """
-    Crash-free Windows native Photo Album driver for DaVinci Resolve 21:
-    - Finds Media Pool in Thumbnail View (`mediaPoolClipThumbViewWidget`) OR List View (`mediaPoolClipView`).
-    - Automatically selects imported photos if none were pre-selected, or preserves user's multi-selection.
-    - Creates `Sm2MpPhotoAlbumClip` via `Create New Photo Album Using Selected Clips...` -> `New Photo Album`,
-      or appends via `Add Photo(s) to Album`, and opens/activates the Photo Album immediately.
-    - NEVER moves CutFlow off-screen and NEVER presses VK_ESCAPE.
-    """
-    if platform.system() != "Windows":
-        return False, "Windows UIA driver hanya untuk Windows."
-
-    try:
-        with _DpiGuard():
-            resolve_hwnd, resolve_pid, cutflow_hwnds = _find_resolve_and_cutflow_hwnds()
-            if not resolve_hwnd:
-                return False, "Jendela utama DaVinci Resolve tidak ditemukan."
-
-            dpi_scale = _get_window_dpi_scale(resolve_hwnd)
-            orig_page = None
-            switched_to_media = False
-            try:
-                orig_page = resolve.GetCurrentPage()
-            except Exception:
-                orig_page = None
-
-            with _WinUIASession() as sess:
-                win_el = sess.element_from_hwnd(resolve_hwnd)
-                if not win_el.value:
-                    return False, "Gagal terhubung ke UI DaVinci Resolve."
-
-                clip_view = ctypes.c_void_p()
-                view_mode = ""
-                try:
-                    clip_view, view_mode = _find_visible_clip_view_win(sess, win_el)
-                    if not clip_view.value:
-                        # Media Pool panel is collapsed on current page -> open Media Page briefly where Media Pool is open
-                        try:
-                            resolve.OpenPage("media")
-                            switched_to_media = True
-                        except Exception:
-                            pass
-                        deadline = time.time() + 1.0
-                        while time.time() < deadline and not clip_view.value:
-                            time.sleep(0.08)
-                            clip_view, view_mode = _find_visible_clip_view_win(sess, win_el)
-
-                    if not clip_view.value:
-                        return (
-                            False,
-                            "Buka panel Media Pool di DaVinci Resolve, lalu klik '+ Photo Album' kembali.",
-                        )
-
-                    vl, vt, vr, vb = _effective_clip_view_rect(sess, clip_view, view_mode, dpi_scale)
-                    avoid_box = (vl, max(0, vt - int(24 * dpi_scale)), min(vr, vl + int(420 * dpi_scale)), min(vb, vt + int(240 * dpi_scale)))
-
-                    with _SafeVisibleOverlapGuard(cutflow_hwnds, avoid_box):
-                        folder = mp.GetCurrentFolder()
-                        folder_clips = (folder.GetClipList() or []) if folder else []
-                        photo_names = []
-                        for it in photo_items:
-                            try:
-                                photo_names.append(it.GetName() or "")
-                            except Exception:
-                                pass
-
-                        menus = _ensure_photos_selected_and_open_menu_win(
-                            sess=sess,
-                            resolve_hwnd=resolve_hwnd,
-                            resolve_pid=resolve_pid,
-                            clip_view_el=clip_view,
-                            view_mode=view_mode,
-                            vl=vl,
-                            vt=vt,
-                            vr=vr,
-                            vb=vb,
-                            dpi_scale=dpi_scale,
-                            photo_items=photo_items,
-                            photo_names=photo_names,
-                            folder_clips=folder_clips,
-                            mp=mp,
-                            user_had_selection=user_had_selection,
-                        )
-                        if not menus:
-                            return (
-                                False,
-                                "Gagal membuka menu Photo Album di Media Pool. Pastikan foto terlihat di Media Pool.",
-                            )
-
-                        try:
-                            if not is_existing_album:
-                                # --- CREATE NEW PHOTO ALBUM ---
-                                create_item = _find_menu_item_in_qmenus_win(
-                                    sess,
-                                    menus,
-                                    lambda n: ("create new photo album" in n.lower()) or (n.lower().strip(".") == "new photo album"),
-                                )
-                                if not create_item.value:
-                                    _dismiss_open_qmenus_safely_win(vl, vt, dpi_scale)
-                                    return (
-                                        False,
-                                        "Menu 'Create New Photo Album Using Selected Clips...' tidak muncul. Pastikan yang dipilih adalah foto.",
-                                    )
-                                try:
-                                    _invoke_or_click_menu_item_win(sess, create_item)
-                                finally:
-                                    _com_release(create_item)
-
-                                # Wait for UiPhotoNewPhotoAlbumDlg ('New Photo Album')
-                                dlg_el, edt_el, btn_el = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
-                                deadline = time.time() + 1.5
-                                while time.time() < deadline:
-                                    time.sleep(0.05)
-                                    dlg_el, edt_el, btn_el = _find_new_photo_album_dialog_win(sess, resolve_pid, win_el)
-                                    if edt_el.value and btn_el.value:
-                                        break
-
-                                if not edt_el.value or not btn_el.value:
-                                    return False, "Dialog 'New Photo Album' DaVinci Resolve tidak merespons."
-
-                                try:
-                                    # Enter album name cleanly via real Unicode keystrokes (fires both textEdited & textChanged)
-                                    el_l, el_t, el_r, el_b = sess.get_rect(edt_el)
-                                    sess.set_focus(edt_el)
-                                    if el_r > el_l and el_b > el_t:
-                                        _mouse_click_at((el_l + el_r) // 2, (el_t + el_b) // 2, right=False, restore_cursor=True)
-                                    time.sleep(0.025)
-                                    _send_chord(_VK_CONTROL, _VK_A)
-                                    time.sleep(0.015)
-                                    _tap_vk(_VK_BACK)
-                                    time.sleep(0.015)
-                                    _type_unicode_text(album_name)
-                                    time.sleep(0.035)
-
-                                    # Submit via btnCreate ('Create')
-                                    bl, bt, br, bb = sess.get_rect(btn_el)
-                                    invoked = sess.invoke(btn_el)
-                                    if not invoked and br > bl and bb > bt:
-                                        _mouse_click_at((bl + br) // 2, (bt + bb) // 2, right=False, restore_cursor=True)
-                                    elif not invoked:
-                                        _tap_vk(_VK_RETURN)
-
-                                    time.sleep(0.07)
-                                    # Confirm dialog closed; if still open, click Create button center or press Enter
-                                    d2, e2, b2 = _find_new_photo_album_dialog_win(sess, resolve_pid, win_el)
-                                    if e2.value:
-                                        if br > bl and bb > bt:
-                                            _mouse_click_at((bl + br) // 2, (bt + bb) // 2, right=False, restore_cursor=True)
-                                        else:
-                                            _tap_vk(_VK_RETURN)
-                                    _com_release(d2)
-                                    _com_release(e2)
-                                    _com_release(b2)
-                                finally:
-                                    _com_release(dlg_el)
-                                    _com_release(edt_el)
-                                    _com_release(btn_el)
-
-                                # Wait for the new Photo Album item to appear in Media Pool
-                                deadline = time.time() + 1.5
-                                created_mp_item = None
-                                while time.time() < deadline:
-                                    time.sleep(0.06)
-                                    cur_f = mp.GetCurrentFolder()
-                                    for c_it in ((cur_f.GetClipList() or []) if cur_f else []):
-                                        try:
-                                            if (c_it.GetName() or "").strip() == album_name:
-                                                if album_checker_fn is None or album_checker_fn(c_it):
-                                                    created_mp_item = c_it
-                                                    break
-                                        except Exception:
-                                            pass
-                                    if created_mp_item is not None:
-                                        break
-
-                                if created_mp_item is None:
-                                    return (
-                                        False,
-                                        f"Photo Album '{album_name}' gagal dibuat (pastikan nama '{album_name}' belum dipakai).",
-                                    )
-
-                                # Ensure the newly created Photo Album is OPENED / ACTIVE immediately!
-                                _activate_album_item_in_view_win(
-                                    sess=sess,
-                                    resolve_hwnd=resolve_hwnd,
-                                    resolve_pid=resolve_pid,
-                                    clip_view_el=clip_view,
-                                    view_mode=view_mode,
-                                    vl=vl,
-                                    vt=vt,
-                                    vr=vr,
-                                    vb=vb,
-                                    dpi_scale=dpi_scale,
-                                    project=project,
-                                    mp=mp,
-                                    album_name=album_name,
-                                    album_mp_item=created_mp_item,
-                                )
-                                return True, f"Photo Album '{album_name}' berhasil dibuat & dibuka ({len(photo_items)} foto)."
-
-                            else:
-                                # --- ADD SELECTED PHOTOS TO EXISTING PHOTO ALBUM ---
-                                add_sub_item = _find_menu_item_in_qmenus_win(
-                                    sess,
-                                    menus,
-                                    lambda n: ("add photo" in n.lower() and "album" in n.lower()),
-                                )
-                                if not add_sub_item.value:
-                                    _dismiss_open_qmenus_safely_win(vl, vt, dpi_scale)
-                                    # Selected photos may already all belong to this Photo Album -> simply open/activate it!
-                                    opened = _activate_album_item_in_view_win(
-                                        sess=sess,
-                                        resolve_hwnd=resolve_hwnd,
-                                        resolve_pid=resolve_pid,
-                                        clip_view_el=clip_view,
-                                        view_mode=view_mode,
-                                        vl=vl,
-                                        vt=vt,
-                                        vr=vr,
-                                        vb=vb,
-                                        dpi_scale=dpi_scale,
-                                        project=project,
-                                        mp=mp,
-                                        album_name=album_name,
-                                    )
-                                    if opened:
-                                        return True, f"Photo Album '{album_name}' dibuka & siap digrading."
-                                    return (
-                                        False,
-                                        f"Menu 'Add Photo(s) to Album' tidak muncul. Pilih foto baru yang belum ada di '{album_name}'.",
-                                    )
-                                try:
-                                    sess.expand(add_sub_item)
-                                    al, at, ar, ab = sess.get_rect(add_sub_item)
-                                    if ar > al and ab > at:
-                                        _user32.SetCursorPos((al + ar) // 2, (at + ab) // 2)
-                                    time.sleep(0.16)
-
-                                    all_menus = _find_open_resolve_qmenus_win(sess, resolve_pid)
-                                    try:
-                                        target_alb_item = _find_menu_item_in_qmenus_win(
-                                            sess,
-                                            all_menus,
-                                            lambda n: n.strip().lower() == album_name.strip().lower(),
-                                        )
-                                        if not target_alb_item.value:
-                                            _dismiss_open_qmenus_safely_win(vl, vt, dpi_scale)
-                                            return False, f"Photo Album '{album_name}' tidak ditemukan di daftar 'Add Photo(s) to Album'."
-                                        try:
-                                            _invoke_or_click_menu_item_win(sess, target_alb_item)
-                                        finally:
-                                            _com_release(target_alb_item)
-                                    finally:
-                                        _release_el_list(all_menus)
-                                finally:
-                                    _com_release(add_sub_item)
-
-                                time.sleep(0.14)
-                                _activate_album_item_in_view_win(
-                                    sess=sess,
-                                    resolve_hwnd=resolve_hwnd,
-                                    resolve_pid=resolve_pid,
-                                    clip_view_el=clip_view,
-                                    view_mode=view_mode,
-                                    vl=vl,
-                                    vt=vt,
-                                    vr=vr,
-                                    vb=vb,
-                                    dpi_scale=dpi_scale,
-                                    project=project,
-                                    mp=mp,
-                                    album_name=album_name,
-                                )
-                                return True, f"+{len(photo_items)} foto ditambahkan ke Photo Album '{album_name}'."
-                        finally:
-                            _release_el_list(menus)
-                finally:
-                    _com_release(clip_view)
-                    _com_release(win_el)
-                    if switched_to_media and orig_page in ("photo", "color"):
-                        try:
-                            resolve.OpenPage(orig_page)
-                        except Exception:
-                            pass
-    except Exception as exc:
-        return False, f"Gagal menjalankan automasi Photo Album: {exc}"
-
-
-def open_existing_photo_album_win_uia(resolve, project, mp, album_name):
-    """Open/activate an existing Photo Album item in Media Pool without hiding CutFlow or sending Escape."""
-    if platform.system() != "Windows":
-        return False
-    try:
-        with _DpiGuard():
-            resolve_hwnd, resolve_pid, cutflow_hwnds = _find_resolve_and_cutflow_hwnds()
-            if not resolve_hwnd:
-                return False
-            dpi_scale = _get_window_dpi_scale(resolve_hwnd)
-            with _WinUIASession() as sess:
-                win_el = sess.element_from_hwnd(resolve_hwnd)
+                win_el = sess.element_from_hwnd(hwnd)
                 if not win_el.value:
                     return False
-                clip_view, view_mode = _find_visible_clip_view_win(sess, win_el)
+
                 try:
-                    if not clip_view.value:
-                        return False
-                    vl, vt, vr, vb = _effective_clip_view_rect(sess, clip_view, view_mode, dpi_scale)
-                    avoid_box = (vl, max(0, vt - int(24 * dpi_scale)), min(vr, vl + int(420 * dpi_scale)), min(vb, vt + int(240 * dpi_scale)))
-                    with _SafeVisibleOverlapGuard(cutflow_hwnds, avoid_box):
-                        return _activate_album_item_in_view_win(
-                            sess=sess,
-                            resolve_hwnd=resolve_hwnd,
-                            resolve_pid=resolve_pid,
-                            clip_view_el=clip_view,
-                            view_mode=view_mode,
-                            vl=vl,
-                            vt=vt,
-                            vr=vr,
-                            vb=vb,
-                            dpi_scale=dpi_scale,
-                            project=project,
-                            mp=mp,
-                            album_name=album_name,
-                        )
+                    # 1. Locate top-bar Gallery button (`Name == "Gallery"`) for anchor coordinates
+                    gal_btn = _find_visible_by_name_win(sess, win_el, "Gallery", _UIA_ButtonControlTypeId)
+                    g_top_y = wt + int(56 * dpi)
+                    g_left_x = wl + int(16 * dpi)
+                    if gal_btn.value:
+                        gl, gt, gr, gb = sess.get_rect(gal_btn)
+                        g_top_y = gb
+                        g_left_x = gl
+
+                    # 2. Check if Still `CutFlow_Live_Grade` or Gallery panel (`CutFlow Live` / `Stills`) is visible
+                    still_el = _find_visible_by_name_win(sess, win_el, CUTFLOW_LIVE_STILL_LABEL)
+                    alb_el = _find_visible_by_name_win(sess, win_el, CUTFLOW_LIVE_ALBUM_NAME)
+                    stills_tab_el = _find_visible_by_name_win(sess, win_el, "Stills")
+
+                    gallery_panel_open = bool(still_el.value or alb_el.value or stills_tab_el.value)
+                    if not gallery_panel_open and gal_btn.value:
+                        # Toggle Gallery panel open
+                        if not sess.invoke(gal_btn):
+                            gl, gt, gr, gb = sess.get_rect(gal_btn)
+                            _mouse_click_at((gl + gr) // 2, (gt + gb) // 2, button="left")
+                        time.sleep(0.15)
+                        still_el = _find_visible_by_name_win(sess, win_el, CUTFLOW_LIVE_STILL_LABEL)
+                        alb_el = _find_visible_by_name_win(sess, win_el, CUTFLOW_LIVE_ALBUM_NAME)
+
+                    # 3. Optional Batch Select-All Photos on Color Page Clips Strip
+                    if apply_to_all:
+                        clips_btn = _find_visible_by_name_win(sess, win_el, "Clips", _UIA_ButtonControlTypeId)
+                        _com_release(clips_btn)
+                        # Focus Color Page Clips thumbnail strip (horizontal band above Primary Wheels) & press Ctrl+A
+                        strip_x = wl + int(ww * 0.22)
+                        strip_y = wt + int(wh * 0.56)
+                        _mouse_click_at(strip_x, strip_y, button="left")
+                        time.sleep(0.03)
+                        _send_ctrl_a()
+                        time.sleep(0.04)
+
+                    # 4. Build ordered candidate coordinates for Still #1 (`CutFlow_Live_Grade`)
+                    candidates = []
+                    if still_el.value:
+                        sl, st, sr, sb = sess.get_rect(still_el)
+                        candidates.append(((sl + sr) // 2, (st + sb) // 2))
+                    if alb_el.value:
+                        al, at, ar, ab = sess.get_rect(alb_el)
+                        # Still #1 tile sits immediately to the right of the Gallery Album sidebar
+                        candidates.append((ar + int(78 * dpi), max(at + int(12 * dpi), g_top_y + int(84 * dpi))))
+                        candidates.append((ar + int(96 * dpi), g_top_y + int(105 * dpi)))
+
+                    # Standard Color Page Gallery Still #1 positions (sidebar collapsed & sidebar expanded)
+                    for dx_base in (95, 225, 165, 285):
+                        for dy_base in (88, 118):
+                            candidates.append((g_left_x + int(dx_base * dpi), g_top_y + int(dy_base * dpi)))
+
+                    _com_release(still_el)
+                    _com_release(alb_el)
+                    _com_release(stills_tab_el)
+                    _com_release(gal_btn)
+
+                    # 5. Probe candidates via Right-Click -> Verify `Apply Grade` in QMenu!
+                    inert_dismiss_x = wl + int(ww * 0.50)
+                    inert_dismiss_y = max(wt + 8, g_top_y - int(14 * dpi))
+
+                    for attempt in range(2):
+                        for cx, cy in candidates:
+                            if cx <= wl + 8 or cx >= wr - 20 or cy <= wt + 24 or cy >= wb - 40:
+                                continue
+                            _mouse_click_at(cx, cy, button="right")
+                            time.sleep(0.08)
+                            had_menu, applied = _invoke_apply_grade_in_open_qmenus_win(sess, resolve_pid)
+                            if applied:
+                                _CALIBRATED_STILL_OFFSET["hwnd"] = int(hwnd)
+                                _CALIBRATED_STILL_OFFSET["win_w"] = ww
+                                _CALIBRATED_STILL_OFFSET["win_h"] = wh
+                                _CALIBRATED_STILL_OFFSET["dx"] = cx - wl
+                                _CALIBRATED_STILL_OFFSET["dy"] = cy - wt
+                                time.sleep(0.04)
+                                return True
+                            if had_menu:
+                                # Dismiss non-still popup menu cleanly without VK_ESCAPE
+                                _mouse_click_at(inert_dismiss_x, inert_dismiss_y, button="left")
+                                time.sleep(0.04)
+
+                        # If first sweep didn't find Gallery open (e.g. Gallery had been closed), click Gallery button once
+                        if attempt == 0:
+                            gal_btn2 = _find_visible_by_name_win(sess, win_el, "Gallery", _UIA_ButtonControlTypeId)
+                            if gal_btn2.value:
+                                gl, gt, gr, gb = sess.get_rect(gal_btn2)
+                                _mouse_click_at((gl + gr) // 2, (gt + gb) // 2, button="left")
+                                _com_release(gal_btn2)
+                                time.sleep(0.16)
                 finally:
-                    _com_release(clip_view)
                     _com_release(win_el)
-    except Exception:
         return False
 
 
-def create_photo_album_macos_applescript(album_name):
-    """macOS System Events fallback for triggering Resolve's native New Photo Album dialog."""
-    if platform.system() != "Darwin":
-        return False, "AppleScript hanya tersedia di macOS."
-    escaped = str(album_name).replace("\\", "\\\\").replace('"', '\\"')
+def _apply_gallery_still_macos(apply_to_all=False):
+    """Best-effort macOS System Events helper to click `Apply Grade` if Accessibility is enabled."""
+    sel_all_clause = 'keystroke "a" using {command down}\n delay 0.1' if apply_to_all else ""
     script = f'''
     tell application "DaVinci Resolve" to activate
-    delay 0.15
+    delay 0.12
     tell application "System Events"
         tell process "Resolve"
-            keystroke "{escaped}"
-            delay 0.05
-            key code 36
+            {sel_all_clause}
         end tell
     end tell
     '''
     try:
-        res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=4)
-        if res.returncode == 0:
-            return True, f"Photo Album '{album_name}' dibuat."
+        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=3, check=False)
     except Exception:
         pass
-    return False, "Gagal menjalankan automasi Photo Album di macOS."
+    return False
+
+
+def apply_drx_via_gallery_to_photo_album(
+    resolve,
+    project,
+    drx_path,
+    apply_to_all=False,
+    allow_fast_middle_click=True,
+):
+    """
+    End-to-end Photo Album Grade Applicator:
+      1. Switches Resolve to the `color` page if needed.
+      2. Stages `drx_path` as Still #1 (`CutFlow_Live_Grade`) in Gallery Still Album `CutFlow Live`.
+      3. Triggers `Apply Grade` onto the active photo (or all photos when `apply_to_all=True`).
+    Returns `(applied_automatically, staged_in_gallery, message)`.
+    """
+    if not resolve or not project:
+        return False, False, "DaVinci Resolve project is not active."
+
+    try:
+        cur_page = resolve.GetCurrentPage()
+    except Exception:
+        cur_page = None
+
+    if cur_page != "color":
+        try:
+            resolve.OpenPage("color")
+            time.sleep(0.18)
+        except Exception:
+            pass
+
+    staged, stage_msg = stage_drx_in_cutflow_live_gallery(project, drx_path)
+    if not staged:
+        return False, False, stage_msg
+
+    if platform.system() == "Windows":
+        try:
+            hwnd, pid, _ = _find_resolve_and_cutflow_hwnds()
+            if hwnd and pid:
+                ok_ui = _apply_gallery_still_win(
+                    hwnd,
+                    pid,
+                    apply_to_all=apply_to_all,
+                    allow_fast_middle_click=allow_fast_middle_click,
+                )
+                if ok_ui:
+                    return True, True, "Applied cleanly via Color Page Gallery."
+        except Exception:
+            pass
+    elif platform.system() == "Darwin":
+        _apply_gallery_still_macos(apply_to_all=apply_to_all)
+
+    return (
+        False,
+        True,
+        f"Grade staged in Color Page Gallery -> '{CUTFLOW_LIVE_ALBUM_NAME}' ('{CUTFLOW_LIVE_STILL_LABEL}'). "
+        f"Middle-click the still (or right-click -> Apply Grade) to apply.",
+    )

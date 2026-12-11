@@ -1,44 +1,62 @@
 {
-  "version": "1.3.2",
-  "pipeline_node_count": 12,
-  "nodes": [
-    { "index": 1,  "label": "CST IN",        "role": "ResolveFX Color Space Transform: Kamera -> DaVinci Wide Gamut / Intermediate" },
-    { "index": 2,  "label": "DENOISE (NR)",  "role": "Studio Motion Effects Spatial Noise Reduction (Default Bypass)" },
-    { "index": 3,  "label": "WHITE BALANCE", "role": "Temp & Tint (Suhu Warna via Per-Node CDL)" },
-    { "index": 4,  "label": "EXPOSURE",      "role": "Linear Exposure EV & Black Offset (Per-Node CDL)" },
-    { "index": 5,  "label": "CONTRAST",      "role": "S-Curve Contrast & DWG Pivot 0.336 (Per-Node CDL)" },
-    { "index": 6,  "label": "SATURATION",    "role": "Global Saturation (DaVinci Standard 50.00 = 1.0x via CDL)" },
-    { "index": 7,  "label": "HALATION",      "role": "ResolveFX Film Halation (com.blackmagicdesign.resolvefx.halationplugin)" },
-    { "index": 8,  "label": "GLOW",          "role": "ResolveFX Soft Glow (com.blackmagicdesign.resolvefx.glow)" },
-    { "index": 9,  "label": "HSL COLOR",     "role": "8-Channel HSL Shifter + Pelindung Kulit di ruang DWG" },
-    { "index": 10, "label": "TONE",          "role": "4-Zona Tone Recovery (Highlights, Shadows, Whites, Blacks, Vibrance)" },
-    { "index": 11, "label": "CST OUT",       "role": "ResolveFX Color Space Transform: DWG / Intermediate -> Rec.709 2.4 / sRGB" },
-    { "index": 12, "label": "CREATIVE LUT",  "role": "Slot LUT CutFlow_xxxxxx.cube (101 Built-in LUT & Copy Preset Residual)" }
+  "version": "1.4.0",
+  "accent_color": "#00dbc2",
+  "lut_collection": {
+    "categories": 36,
+    "total_cube_files": 244
+  },
+  "node_grade_templates": [
+    {
+      "id": "simple_8",
+      "name": "Simple Grade (8 Nodes - Beginner)",
+      "filename": "CutFlow_Grade_01_Simple_8Nodes.drx",
+      "node_count": 8,
+      "topology": "Serial 2x4 Grid",
+      "labels": ["CST IN", "WHITE BALANCE", "EXPOSURE", "CONTRAST", "SATURATION", "SHADOW", "CST OUT", "LUT"]
+    },
+    {
+      "id": "standard_12",
+      "name": "Standard Grade (12 Nodes - Balanced)",
+      "filename": "CutFlow_Grade_02_Standard_12Nodes.drx",
+      "node_count": 12,
+      "topology": "Serial 2x6 Grid",
+      "labels": ["CST IN", "DENOISE", "WHITE BALANCE", "EXPOSURE", "CONTRAST", "SATURATION", "HALATION", "GLOW", "HSL", "SHADOW / TONE", "CST OUT", "LUT"]
+    },
+    {
+      "id": "masking_14",
+      "name": "Masking Grade (14 Nodes - Intermediate)",
+      "filename": "CutFlow_Grade_03_Masking_14Nodes.drx",
+      "node_count": 14,
+      "topology": "3-Row Grid + Native Compound Masking Node",
+      "labels": ["DENOISE", "CST IN", "WHITE BALANCE", "EXPOSURE", "CONTRAST", "SATURATION", "SHADOW", "HSL", "COLOR CORR", "VIGNETTE", "MASKING (Compound)", "BLUR", "CST OUT", "LUT"]
+    },
+    {
+      "id": "effect_pro_20",
+      "name": "Effect PowerGrade (20 Nodes - Pro Parallel)",
+      "filename": "CutFlow_Grade_04_PowerGrade_20Nodes.drx",
+      "node_count": 20,
+      "topology": "Serial Spine + Compound Masking + Parallel FX Mixer (Halation/Glow/Any Effect) + Parallel Optics Mixer (Vignette/Radial Blur/Lens Blur) + CST Out + LUT",
+      "labels": ["DENOISE", "CST IN", "WHITE BALANCE", "EXPOSURE", "CONTRAST", "SATURATION", "SHADOW", "HSL", "COLOR CORR", "MASKING (Compound)", "HALATION", "GLOW", "ANY EFFECT", "FX MIXER (Parallel)", "VIGNETTE", "RADIAL BLUR", "LENS BLUR", "OPTICS MIXER (Parallel)", "CST OUT", "LUT"]
+    }
   ],
-  "templates": [
+  "output_profiles": [
     {
       "id": "full_postprod",
-      "name": "Video Standar (Rec.709)",
+      "name": "Standard Video (Rec.709)",
       "filename": "CutFlow_01_Video_Rec709.drx",
-      "default_nodes_enabled": { "2": false, "7": false, "8": false, "9": true, "10": true, "12": true },
-      "output_space": "Rec.709 Gamma 2.4",
-      "description": "Output standar video YouTube, film, & sosial media dengan CST IN + CST OUT otomatis."
+      "output_space": "Rec.709 Gamma 2.4"
     },
     {
       "id": "photo_album_srgb",
-      "name": "Photo Album (Foto sRGB)",
+      "name": "Photo Album / Web (sRGB)",
       "filename": "CutFlow_02_Photo_sRGB.drx",
-      "default_nodes_enabled": { "2": false, "7": false, "8": false, "9": true, "10": true, "12": true },
-      "output_space": "sRGB",
-      "description": "Khusus foto & Photo Album: warna sRGB akurat untuk HP, web, dan cetak."
+      "output_space": "sRGB"
     },
     {
       "id": "analog_film",
-      "name": "Film Analog (Halation + Glow)",
+      "name": "Analog Film (Halation + Glow)",
       "filename": "CutFlow_03_Analog_Film.drx",
-      "default_nodes_enabled": { "2": false, "7": true, "8": true, "9": true, "10": true, "12": true },
-      "output_space": "Rec.709 Gamma 2.4",
-      "description": "Otomatis menyalakan efek Halation (Node 07) & Soft Glow (Node 08)."
+      "output_space": "Rec.709 Gamma 2.4"
     }
   ]
 }

@@ -1,58 +1,48 @@
 # CutFlow Studio - Feature & Update Tracker
 
-Dokumen pelacak status pembangunan fitur **CutFlow Studio** hingga versi **`v1.3.2`**.
+Feature implementation matrix for **CutFlow Studio** up to **`v1.4.0`**.
 
 ---
 
-## Status Legenda
-- `[x]` **Implemented (`v1.3.2`)** - Sudah dibangun di repositori, terbundel dalam `dist/CutFlow_Panel.py`, teruji otomatis, dan terpasang ke DaVinci Resolve 21 Studio
-- `[ ]` **Planned (`v1.4.0+`)** - Dijadwalkan untuk iterasi pengembangan berikutnya
+## Status Legend
+- `[x]` **Implemented (`v1.4.0`)** — Built in repository, bundled in `dist/CutFlow_Panel.py`, verified by automated tests & `fuscript.exe`, and installed into DaVinci Resolve 21 Studio
+- `[ ]` **Planned (`v1.5.0+`)** — Scheduled for future iterations
 
 ---
 
-## 1. Core Pipeline, True Native Photo Album vs Timeline & Native CST `.drx` Generator
-- [x] **Crash-Free Photo Album Automation di Thumbnail & List View (`v1.3.2`):** Bebas *force close* (tanpa `VK_ESCAPE` pada `QDialog` dan tanpa geser jendela ke luar layar `-3200`), mendukung `mediaPoolClipThumbViewWidget` (Thumbnail View) & `mediaPoolClipView` (List View), seleksi foto otomatis bila belum diseleksi, serta aktivasi/pembukaan `Open Album` otomatis hingga langsung siap grading
-- [x] **True Native DaVinci Resolve `Photo Album` vs `Timeline` (`v1.3.1`):** Pilihan eksplisit **`Photo Album`** (`+ Photo Album` / `+ Tambah Foto` yang menghasilkan objek `Sm2MpPhotoAlbumClip` asli berikon tumpukan foto via `Create New Photo Album Using Selected Clips...` / `Add Photo(s) to Album`, bukan Timeline) dan **`Timeline`** (`+ Timeline` yang menghasilkan `Sm2Timeline` standar)
-- [x] **Native ResolveFX `CST IN` (Node 01) & `CST OUT` (Node 11) (`v1.3.0`):** Generator `.drx` murni Python (`drx_builder.py`) memasang efek asli `com.blackmagicdesign.resolvefx.colorspacetransformv2` untuk 10 profil kamera dan 3 profil output tanpa `Alt+S` manual
-- [x] **Node Label Otomatis di Seluruh 12 Node (`v1.3.0`):** Menampilkan label jelas (`CST IN`, `DENOISE (NR)`, `WHITE BALANCE`, `EXPOSURE`, `CONTRAST`, `SATURATION`, `HALATION`, `GLOW`, `HSL COLOR`, `TONE`, `CST OUT`, `CREATIVE LUT`) langsung pada Node Graph DaVinci Resolve
-- [x] **Selection-First Workflow tanpa Generate Folder (`v1.3.0` - `v1.3.1`):** Mengikuti flow manual *import foto -> select di Media Pool -> pilih Photo Album atau Timeline -> input nama -> Create / Add* tanpa membuat folder baru di Media Pool
-- [x] **Standarisasi Nama `CutFlow_xxxxxx.cube` (`v1.3.0`):** Seluruh 101 LUT bawaan dan LUT simpanan pengguna memakai awalan `CutFlow_`
-- [x] **Beginner-Friendly UI, Tab 4 (`LUT`) Simple, `Before/After` & `Restore` (`v1.3.0`):** Menu ramah pemula, *live-apply* LUT & 8-Ch HSL, perbandingan `Before/After`, serta `Restore` 1-klik ala *Pocket Grade / CopyCat*
-- [x] **11 Pre-baked System Color Science `.cube` LUTs (`v1.2.0` BT.1886):** `CST_IN` (7 profil kamera ke DWG/DI), `CST_OUT` (`Rec.709 BT.1886 2.4` & `Photo sRGB 2.2` dengan invers matriks 6-desimal presisi), serta fallback kurva `Halation` & `Soft Glow`
-- [x] Auto-deteksi metadata kamera klip (`Camera Type` / `Gamma Notes`) dengan pilihan profil kamera manual
+## 1. Plan B Sequence Detection & Multi-Level PowerGrade `.drx` Engine (`v1.4.0`)
+- [x] **Plan B Clean Header (`v1.4.0`):** Removed ONLY the in-plugin Add Photo Album / Add Timeline creation bar (`CmbSyncTarget`, `EdtAlbumName`, `BtnSyncMedia`); users create Photo Albums or Timelines manually in DaVinci Resolve's Media Pool
+- [x] **Ground-Truth `Photo Album` vs `Timeline` Detection (`v1.4.0`):** `detect_active_sequence_from_resolve_log()` (`Current sequence (<Name>) is changed`) + `list_existing_photo_album_names()` (`Sm2MpPhotoAlbumClip`) + `_get_all_sm2timeline_names()` (`Sm2Timeline`) ensures active Photo Albums are never confused with background Timelines
+- [x] **Full Photo Album Grading via Color Page Gallery (`v1.4.0`):** `PhotoAlbumVirtualClipProxy` + full-state `.drx` baking (Primary CDL + 3D `.cube` LUTs + companion `96x54` `.png` thumbnail) + `Project.GetGallery()` (`CutFlow Live` Still Album) + Qt5-safe Color Page `Apply Grade` (single photo, `< 45ms` calibrated middle-click live updates, and `Ctrl+A` Batch Apply to All Photos)
+- [x] **4 Selectable Node Grade / PowerGrade Templates (`v1.4.0`):**
+  - `Simple Grade (8 Nodes - Beginner)`
+  - `Standard Grade (12 Nodes - Balanced)`
+  - `Masking Grade (14 Nodes - Intermediate)` with native Compound `MASKING` Node (`F7.8 = 126`)
+  - `Effect PowerGrade (20 Nodes - Pro Parallel)` with Compound `MASKING` Node + Dual Parallel Node Mixers (`F7.8 = 68`) for `HALATION / GLOW / ANY EFFECT` and `VIGNETTE / RADIAL BLUR / LENS BLUR`
+- [x] **Automatic `CutFlow PowerGrades` Gallery Sync (`v1.4.0`):** Populates all 4 PowerGrade templates inside DaVinci Resolve's Gallery for instant drag-and-drop reuse
+- [x] **Native ResolveFX `CST IN` & `CST OUT` + Visible `F6` Node Labels (`v1.3.0` - `v1.4.0`):** Keyed OpenFX binding (`OfxImageEffectContextFilter_<clipVerUuid>_<nodeId>`) across 10 camera profiles and 3 delivery output spaces
 
-## 2. Compact AntiSlop Darkroom UI & Dual-Editing (`Plugin <-> Node Grade`)
-- [x] **Compact Darkroom Console UI (`v1.2.0`):** Ukuran jendela ringkas **`395 x 435 px`** (minimum **`360 x 405 px`**) dalam 5 tab fokus (`Setup`, `Primary`, `Tone/HSL`, `LUT`, `Batch`) tanpa elemen terpotong
-- [x] **AntiSlop Design & WCAG 2.2 Verification (`v1.2.0`):** Palet abu-abu netral darkroom (`#16171A` / `#202227`) + 1 aksen fokus Tungsten Amber (`#F5A524`), kontras teks terukur `6.71:1` s/d `16.29:1`, fokus keyboard `:focus`, dan state `:disabled` lengkap (terdokumentasi di `DESIGN.md`)
-- [x] **Auto-Sync Guard:** Checkbox `[x] Auto` membaca perpindahan klip/album secara live tanpa menimpa klip lain (*UID guard*)
-- [x] Pasangan **Slider + Manual Numeric Input (`LineEdit`)** tersinkronisasi dua arah dengan skala standar DaVinci (`Temp 0`, `Tint 0.0`, `Exp +0.00`, `Contrast 1.000`, `Pivot 0.336`, `Saturation 50.00`)
-- [x] Kontrol penuh **12 Node (`N01..N12`):** Termasuk `N03-N06` Live CDL, **8-Channel HSL Mixer (`N09`)**, dan **Tone Recovery + 4-Zone Baker (`N10`)**
-- [x] Tombol `[R]` (*Reset per parameter*) dan checkbox `Kunci` (*Dual-Edit Manual Node Protection*)
-- [x] Penyimpanan & pemulihan state parameter per klip via `SetMetadata("CutFlow_State_v1")` + cache lokal `UniqueId`
+## 2. Signature Teal (`#00dbc2`) English Darkroom Console UI (`v1.4.0`)
+- [x] **100% English Interface (`v1.4.0`):** All tabs (`Setup`, `Primary`, `Color & FX`, `LUT`, `Batch`), dropdowns, tooltips, status alerts, and diagnostics translated to beginner-friendly English
+- [x] **Signature Teal `#00dbc2` Accent Palette (`v1.4.0`):** Primary buttons, selected tabs, slider fill, and focus borders accented in `#00dbc2` with `#0B1413` dark ink (`10.5:1` WCAG AAA contrast) on neutral darkroom charcoal `#16171A` / `#202227`
+- [x] **`"CopyCat"` Branding Removed (`v1.4.0`):** Replaced with `"2. Match Reference Color (Copy Preset)"` and `"Reference Match : READY"`
+- [x] **Unclipped 2-Line Status Footer (`v1.4.0`):** `LblAlertBanner` upgraded to `MinimumSize: [0, 44]`, `MaximumSize: [16777215, 52]`, `WordWrap: True` inside a `424 x 480 px` console window
+- [x] **Dynamic Multi-Template Controls (`v1.4.0`):** Every slider, lock checkbox, `Before/After`, `60fps: OFF/ON`, and FX toggle (`Denoise`, `Halation`, `Glow`, `Vignette`, `Blur`) dynamically routes to the active 8/12/14/20-Node template's role map
 
-## 3. DWG Pipeline-Aware Copy Preset Engine (`v1.2.0`)
-- [x] Pemilih foto referensi eksternal (`JPG`, `JPEG`, `PNG`)
-- [x] **True Clean Base Frame Capture (`v1.2.0`):** Menonaktifkan sementara seluruh node grading (`N02..N10` & `N12`), menyisakan hanya `N01/N11 CST` saat memotret frame dasar agar tidak terjadi *double-grade*
-- [x] **Illuminant-Weighted WB & Composition-Safe Exposure (`v1.2.0`):** Tahan terhadap bias objek berwarna dominan dan perbedaan rasio latar gelap/terang
-- [x] **Exact Vectorized DWG Forward Simulator (`v1.2.0`):** Mensimulasikan Node `01..11` di ruang DWG/DI sebelum menghitung Node 09 (`8-Ch HSL`), Node 10 (`4-Zone Tone` + `Vibrance`), dan Node 12 (`Residual .cube`)
-- [x] **Monotonic PCHIP Filmic Residual + 3D Lattice Smoothing (`v1.2.0`):** Bebas pecah warna kovarians MKL, bebas clipping gamut, dan halus pada gradasi langit/kulit
-- [x] **Oklab 64-Patch LUT Matcher + LUT-Aware Compensation (`v1.2.0`):** Mencocokkan 101 LUT bawaan di ruang persepsi Oklab, menyediakan 3 tombol audisi cepat `Top-3 Match` di Tab LUT, serta mengkompensasi `N03-N10` otomatis saat memakai LUT bawaan
-- [x] Fitur **Simpan `.cube` Permanen** dari hasil Copy Preset
+## 3. DWG Pipeline-Aware Reference Color Match Engine
+- [x] External reference image picker (`JPG`, `JPEG`, `PNG`)
+- [x] **Clean Base Frame Capture (Timeline + Photo Album):** Temporarily bypasses grading nodes (keeping `CST IN` & `CST OUT` active) before `ExportCurrentFrameAsStill()`
+- [x] **Exact Vectorized DWG Forward Simulator + Monotonic PCHIP Filmic Residual:** Decomposes reference look into editable Primary, 8-Color HSL, 4-Zone Shadow/Tone, and 33x33x33 `.cube` Residual / Closest Built-in LUT Match + 1-click `Restore`
 
-## 4. Built-in LUT Library & DCTL Shaders
-- [x] Pengindeks otomatis **13 Kategori / 101 `.cube` LUT** dari `LUT CutFlow` dengan pengecekan keterbacaan path otomatis
-- [x] Parser `.cube` tahan ukuran campuran (`16^3`, `32^3`, `33^3`, `64^3`) & nilai domain negatif (`rfckid_insta2.cube`)
-- [x] Tombol navigasi cepat `< Prev` dan `Next >` langsung pada klip/foto aktif
-- [x] Shader GPU `CutFlow_07_Halation_DWG.dctl` (Node 07), `CutFlow_09_HSL_8Ch_DWG.dctl` (Node 09), dan `CutFlow_10_Tone_DWG.dctl` (Node 10)
+## 4. 36-Category / 244-LUT Library, Custom LUT Baker & DCTL Shaders (`v1.4.0`)
+- [x] **36 Categories / 244 Built-in `.cube` LUTs (`v1.4.0`):** Indexes and installs all 244 `Lancea_*.cube` files across 36 film & creative categories with fast 64-patch Oklab matching (`lut_fingerprints_v4.json`)
+- [x] **1-Click Custom LUT Baker (`Save LUT`):** Bakes active grade into standardized `CutFlow_YourName.cube` inside `My Custom LUTs` (`99_Custom_CutFlow`)
+- [x] **3 Custom DWG DCTL Shaders:** `CutFlow_07_Halation_DWG.dctl`, `CutFlow_09_HSL_8Ch_DWG.dctl`, `CutFlow_10_Tone_DWG.dctl`
 
-## 5. Batch Post-Production, Performance & Tooling
-- [x] **1-Button Toggle `60fps: OFF/ON` (`v1.2.0`):** Mematikan/memulihkan `N02 NR`, `N07 Halation`, dan `N08 Glow` di seluruh timeline maupun Photo Album dalam 1 tombol ringkas
-- [x] **Selective Batch Sync:** Menyalin grup node terpilih ke *Semua Klip/Foto*, *Video Track 1*, *Kamera Sama*, atau *Flagged Clips*
-- [x] Preset Manager CutFlow (`.json` Save / Load / Delete dengan proteksi *empty state*)
-- [x] Panel **Inspeksi 12-Node & Sistem** di Tab Batch
-- [x] Single-File Bundler (`tools/build_single_file.py`) & Cross-Platform Installer (`tools/install_resolve21.py` / `.ps1`)
+## 5. Engineering Skill, Tooling & Deployment (`v1.4.0`)
+- [x] **`SKILL.md` Knowledge Base (`v1.4.0`):** Created both `.agents/skills/cutflow-davinci-resolve/SKILL.md` and root `SKILL.md`
+- [x] Single-File Bundler (`tools/build_single_file.py`) & Cross-Platform Resolve 21 Installer (`tools/install_resolve21.py` / `.ps1`)
 
-## 6. Backlog Rilis Berikutnya (`v1.3.0+`)
-- [ ] Parser XML `.drx` untuk membaca balik nilai internal OFX/Color Wheels dari still Gallery yang diedit murni tanpa plugin
-- [ ] Generator Fusion Macro *Before / After Animated Split Wipe* otomatis
-- [ ] Ekstraktor *K-Means 8-Swatch Dominant Colour Palette Strip* ke file JPG portofolio
+## 6. Future Backlog (`v1.5.0+`)
+- [ ] Bidirectional `.drx` protobuf reader to import manual Resolve Color Wheel offsets back into UI sliders
+- [ ] Automated Fusion Macro generator for animated *Before / After Split Wipe* exports

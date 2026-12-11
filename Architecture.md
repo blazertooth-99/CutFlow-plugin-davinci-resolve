@@ -1,159 +1,91 @@
-# CutFlow Studio v1.3.2 - Technical Architecture
+# CutFlow Studio v1.4.0 - Technical Architecture
 
-> **Target Platform:** DaVinci Resolve 21 Studio (Windows & macOS, Official Blackmagic Design Installer - Non-App Store)  
-> **Supported Surfaces:** Photo Page (*Photo Album*) & Color Page (*Video Timeline*), PowerGrade Builder, & Post-Production  
-> **Design System:** [DESIGN.md](./DESIGN.md) | **Blueprint:** [CutFlow Studio Master Blueprint (FigJam)](https://www.figma.com/board/cmYJB7Hlp9XL7KtvS1DKwb)
-
----
-
-## 1. Architectural Overview
-
-**CutFlow Studio v1.3.2** dirancang dengan arsitektur **Modular Hybrid** untuk DaVinci Resolve 21 Studio:
-1. **Beginner-Friendly Darkroom Console UI (`Python 3 + Native Fusion UIManager`):** Berjalan langsung di dalam proses DaVinci Resolve 21 Studio (`405 x 455 px`, minimum `368 x 420 px`) dalam 5 tab sederhana (`Setup`, `Dasar`, `Warna`, `LUT`, `Batch`) lengkap dengan sakelar `Before/After` dan `Restore` ala *Pocket Grade / CopyCat*.
-2. **True Native `Photo Album` (`Sm2MpPhotoAlbumClip`) vs `Timeline` (`Sm2Timeline`) Engine (`src/core/photo_album_driver.py`):** Memisahkan secara murni pembuatan **Photo Album asli** (melalui API `PhotoAlbum` Resolve 21.1+ atau driver Qt5 Windows UI Automation `Create New Photo Album Using Selected Clips...` -> `UiPhotoNewPhotoAlbumDlg` / `Add Photo(s) to Album` tanpa pernah memanggil `CreateEmptyTimeline` atau `AddSubFolder`) dari pembuatan **Timeline**.
-3. **Native Pure-Python 12-Node `.drx` Generator (`src/color_engine/drx_builder.py`):** Menghasilkan struktur XML + Zstd Protobuf `.drx` asli Resolve 21 yang menanamkan **Node Label (`F6`)** di seluruh 12 node serta efek native **ResolveFX `Color Space Transform` (`com.blackmagicdesign.resolvefx.colorspacetransformv2`)** dengan *keyed instance string* `OfxImageEffectContextFilter_<clipVersionDbId>_<nodeId>` pada **Node 01 (`CST IN`)** dan **Node 11 (`CST OUT`)**.
-4. **DWG Pipeline-Aware CopyCat Preset Decomposer (`Oklab + Exact DWG/sRGB Simulator + PCHIP Residual`):** Memotret frame dasar bersih (`N02..N10` & `N12` bypass, `N01/N11 CST` tetap aktif), mengekstrak parameter ke slider yang bisa langsung di-tweak, dan menamai seluruh LUT dengan template baku **`CutFlow_xxxxxx.cube`**.
-5. **Dual-Editing Synchronization (`Plugin UI <-> Resolve Node Grade`):** Memungkinkan user mengedit parameter melalui **Panel Plugin** maupun langsung melalui **Node Grade** berlabel di DaVinci Resolve tanpa saling menimpa.
+> **Target Platform:** DaVinci Resolve 21 Studio (Windows & macOS, Official Blackmagic Design Installer — Non-App Store)  
+> **Supported Sequences:** Manually created **Photo Albums** (`Sm2MpPhotoAlbumClip`) & **Video Timelines** (`Sm2Timeline`)  
+> **Design System:** [DESIGN.md](./DESIGN.md) | **Engineering Skill:** [SKILL.md](./SKILL.md)
 
 ---
 
-## 2. Fixed 12-Node Atomic Signal Pipeline
+## 1. Architectural Overview (`v1.4.0` — Plan B + Multi-Template PowerGrades)
 
-Seluruh Master Template CutFlow mempertahankan urutan indeks **12 Serial Nodes** yang konsisten agar engine Python, Copy Preset Solver, Selective Sync, dan Global Performance Mode bekerja deterministik:
+1. **English Teal (`#00dbc2`) Darkroom Console (`src/ui/panel_app.py`):** Runs inside DaVinci Resolve's native Fusion `UIManager` (`424 x 480 px`, minimum `384 x 448 px`) with 5 focused tabs (`Setup`, `Primary`, `Color & FX`, `LUT`, `Batch`), live `Before/After` compare, 1-click `Restore`, and a `44 px` 2-line unclipped alert footer.
+2. **Plan B Sequence Detector & Color Page Gallery Driver (`src/core/photo_album_driver.py`, `src/core/resolve_bridge.py`):**
+   - Cross-references `detect_active_sequence_from_resolve_log()` (`Current sequence (<Name>) is changed`) against `list_existing_photo_album_names()` (`Sm2MpPhotoAlbumClip`) and `_get_all_sm2timeline_names()` (`Sm2Timeline`).
+   - Routes **Video Timelines** directly through Resolve's `NodeGraph` / `SetCDL` / `SetLUT` Python API, and routes **Photo Albums** (`PhotoAlbumVirtualClipProxy`) through full-state `.drx` compilation + `Project.GetGallery()` (`CutFlow Live`) + Color Page Gallery `Apply Grade`.
+3. **Multi-Template Native `.drx` PowerGrade Builder (`src/color_engine/drx_builder.py`):**
+   - Pure-Python Zstandard + Protobuf `.drx` compiler (with companion `96x54` `.png` thumbnail generator) supporting Serial Nodes (`F7.8 = 44`), Parallel Mixers (`F7.8 = 68`), Compound Masking Nodes (`F7.8 = 126`), keyed ResolveFX OpenFX bindings (`OfxImageEffectContextFilter_<clipVerUuid>_<nodeId>`), Primary CDL (`corrector_type = 1`), and 3D `.cube` LUT bindings (`0x860000A0/A1`).
+4. **DWG Pipeline-Aware Reference Color Solver (`src/color_engine/copy_param_solver.py`):**
+   - Captures a clean CST-normalized base frame, simulates the DaVinci Wide Gamut / Intermediate pipeline in vectorized NumPy, decomposes reference colors into editable Primary, 8-Color HSL, and 4-Zone Shadow/Tone sliders, and either bakes a monotonic PCHIP `CutFlow_Copy_*.cube` residual LUT or matches the closest LUT from **244 built-in `.cube` LUTs across 36 categories** (`src/core/lut_catalog.py`).
 
+---
+
+## 2. Four Multi-Level Node Grade / PowerGrade Topologies
+
+### Template 1: `Simple Grade (8 Nodes - Beginner)`
 ```text
-[INPUT: Camera LOG / RAW]
-   │
-   ▼
-(N01) CST_IN         ── Camera LOG / RAW -> DaVinci Wide Gamut / DaVinci Intermediate
-   │
-   ▼  ================ WORKING SPACE: DaVinci Wide Gamut / Intermediate (Pivot = 0.336) ================
-(N02) NR             ── Spatial & Temporal Noise Reduction [Default OFF / Global 60fps Bypass]
-   │
-   ▼
-(N03) WB             ── White Balance: Temp (-4000..+4000, def 0) & Tint (-100..+100, def 0.0) [SetCDL]
-   │
-   ▼
-(N04) EXPOSURE       ── Linear Exposure (-4.00..+4.00 EV, def 0.00) & Black Offset [SetCDL]
-   │
-   ▼
-(N05) CONTRAST       ── S-Curve Contrast (0.000..2.000, def 1.000) & Pivot (def 0.336 DWG) [SetCDL]
-   │
-   ▼
-(N06) SATURATION     ── Global Saturation (0.00..100.00, DaVinci Standard def 50.00 = 1.0x) [SetCDL]
-   │
-   ▼
-(N07) HALATION       ── Red/Amber Highlight Edge Bleed (OFX Halation / CutFlow_07_Halation_DWG.dctl)
-   │
-   ▼
-(N08) GLOW           ── Soft Highlight Bloom (Studio OFX Glow) [Global 60fps Bypass]
-   │
-   ▼
-(N09) HSL            ── 8-Vector Hue/Sat/Lum + Skin Tone Protector (CutFlow_09_HSL_8Ch_DWG.dctl)
-   │
-   ▼
-(N10) TONE           ── Highlights, Shadows, Whites, Blacks, Vibrance (CutFlow_10_Tone_DWG.dctl)
-   │
-   ▼  ======================== DISPLAY SPACE: Rec.709 Gamma 2.4 / sRGB ========================
-(N11) CST_OUT        ── DWG / DaVinci Intermediate -> Rec.709 Gamma 2.4 (Video) / sRGB (Photo Page)
-   │
-   ▼
-(N12) CREATIVE_LUT   ── 101 Built-in LUT CutFlow (13 Kategori) / Copy Preset Residual .cube [Get/SetLUT]
+(01) CST IN -> (02) WHITE BALANCE -> (03) EXPOSURE -> (04) CONTRAST
+   -> (05) SATURATION -> (06) SHADOW -> (07) CST OUT -> (08) LUT
 ```
 
-### Mengapa `CREATIVE_LUT` Berada di Node 12 (Post-`CST_OUT`)?
-- Seluruh **101 file `.cube`** di folder `LUT CutFlow/` (13 kategori) dirancang untuk domain **Rec.709 / sRGB gamma-encoded** (sesuai header `# Pasang SESUDAH CST Out`).
-- Menempatkan `CREATIVE_LUT` di **Node 12 (sesudah Node 11 `CST_OUT`)** mencegah distorsi *double-gamma* dan pergeseran gamut, sekaligus memastikan penyesuaian Exposure/WB/Contrast/Tone di Node 03–10 tetap beroperasi dengan *headroom* penuh di ruang warna **DaVinci Wide Gamut (DWG)**.
+### Template 2: `Standard Grade (12 Nodes - Balanced)`
+```text
+(01) CST IN -> (02) DENOISE -> (03) WHITE BALANCE -> (04) EXPOSURE -> (05) CONTRAST -> (06) SATURATION
+   -> (07) HALATION -> (08) GLOW -> (09) HSL -> (10) SHADOW / TONE -> (11) CST OUT -> (12) LUT
+```
 
-### Mengapa `WB`, `Exposure`, `Contrast`, dan `Saturation` Dipisah ke 4 Node Mandiri (`N03`–`N06`)?
-- API Resolve `clip.SetCDL({"NodeIndex": str(idx), ...})` menulis `Slope`, `Offset`, `Power`, dan `Saturation` sekaligus pada satu node.
-- Dengan mengisolasi tiap parameter di nodenya sendiri (`N03=WB`, `N04=Exposure`, `N05=Contrast`, `N06=Saturation`), perubahan satu parameter dari Plugin **tidak pernah menimpa** parameter lain, dan user bebas melakukan *bypass* (`Ctrl+D`) atau koreksi manual per node di *Node Graph* Resolve.
+### Template 3: `Masking Grade (14 Nodes - Intermediate)`
+```text
+(01) DENOISE -> (02) CST IN -> (03) WHITE BALANCE -> (04) EXPOSURE -> (05) CONTRAST
+   -> (06) SATURATION -> (07) SHADOW -> (08) HSL -> (09) COLOR CORR -> (10) VIGNETTE
+   -> (11) MASKING [Compound: SUBJECT MASK -> BG MASK] -> (12) BLUR -> (13) CST OUT -> (14) LUT
+```
 
----
-
-## 3. Standard DaVinci Parameter Mapping (Slider + Manual Numeric Input)
-
-Setiap kontrol utama di panel CutFlow menggunakan kombinasi **`ui.Slider` + `ui.LineEdit` (input angka manual)** dengan skala standar DaVinci Resolve:
-
-| Node | Parameter | Rentang UI | Default Netral | Mapping Matematika ke Engine Resolve |
-| :--- | :--- | :--- | :--- | :--- |
-| **N03 `WB`** | `Temp` | `-4000` s/d `+4000` | `0` | Differential R/B CDL Slope (`1 ± norm * 0.45`) dengan kompensasi luma konstan |
-| **N03 `WB`** | `Tint` | `-100.0` s/d `+100.0` | `0.0` | Differential G vs R/B CDL Slope (`G: 1 - norm * 0.30`, `R/B: 1 + norm * 0.15`) |
-| **N04 `EXPOSURE`** | `Exposure` | `-4.00` s/d `+4.00` EV | `0.00` | Uniform CDL Slope Multiplier (`2.0 ^ (EV * 0.35)` di kurva log DaVinci Intermediate) |
-| **N04 `EXPOSURE`** | `Offset` | `-0.100` s/d `+0.100` | `0.000` | Uniform CDL Offset (`R, G, B`) untuk kontrol *black floor / printer lights* |
-| **N05 `CONTRAST`** | `Contrast` | `0.000` s/d `2.000` | `1.000` | CDL Power & Slope terkompensasi pada titik Pivot (`p^(1/c)` berpusat di `Pivot`) |
-| **N05 `CONTRAST`** | `Pivot` | `0.100` s/d `0.900` | `0.336` | Titik tengah kontras (`0.336` = Middle Gray 18% pada DaVinci Intermediate) |
-| **N06 `SATURATION`** | `Saturation` | `0.00` s/d `100.00` | `50.00` | CDL Saturation (`UI / 50.0` -> `0.00x` monochrome s/d `2.00x` boost) |
-| **N07–N10** | `Halation / Glow / HSL / Tone` | `-100.0` s/d `+100.0` (`0..100` FX) | `0.0` | Toggle `SetNodeEnabled` + DCTL GPU Shader (`0.336` DI pivot) & Copy Solver |
-
----
-
-## 4. Parametric Copy Preset Decomposer (`SPEC.md` Engine)
-
-Berbeda dari *LUT generator* konvensional yang membakar seluruh referensi menjadi 1 LUT tertutup (*black-box*), modul `copy_param_solver.py` mengekstrak foto referensi (`JPG / JPEG / PNG`) menjadi parameter eksplisit 12-Node:
-
-1. **Clean Base Still Capture:** Plugin mencatat status aktif Node `N07` (Halation), `N08` (Glow), dan `N12` (LUT), menonaktifkannya sementara, lalu memanggil `project.ExportCurrentFrameAsStill()` agar frame sumber bersih dari efek/LUT sebelumnya.
-2. **Perceptual Oklab Analysis (`NumPy` + `Pillow`):** Frame sumber dan foto referensi di-downsample ke `256px`, dikonversi dari sRGB ke Linear RGB lalu ke ruang persepsi **CIE Oklab (`L, a, b`)**.
-3. **Multi-Node Parameter Extraction:**
-   - **`N03 WB (Temp & Tint)`:** Menghitung pergeseran vektor kromatisitas `(Δa, Δb)` pada piksel *near-neutral midtones* (`0.25 < L < 0.80`), lalu memetakannya ke skala `Temp (-4000..+4000)` dan `Tint (-100..+100)`.
-   - **`N04 Exposure (EV)` & `Offset`:** Menghitung rasio median luminans (`P50`) untuk `Exposure EV` dan pergeseran persentil bawah (`P03`) untuk `Black Offset`.
-   - **`N05 Contrast`:** Mengukur rasio rentang inter-kuantil `(P85 - P15)` sumber terhadap referensi di sekitar pivot untuk menghasilkan nilai `Contrast (0.500..1.600, base 1.000)`.
-   - **`N06 Saturation`:** Menghitung rasio rata-rata kroma `sqrt(a^2 + b^2)` (dengan bobot proteksi area *skin tone* jika opsi *Protect Skin* aktif) ke skala DaVinci `0.00..100.00` (`50.00` netral).
-   - **`N02 NR`, `N07 Halation`, & `N08 Glow` Heuristics:**
-     - *NR:* Membandingkan varians frekuensi tinggi (Laplacian mikro) di area bayangan gelap.
-     - *Halation:* Mendeteksi ekses kanal merah (`R - G`) pada cincin piksel di tepi area *specular highlight* (`L > P95`).
-     - *Glow:* Mendeteksi *soft halo falloff* lebar di sekitar sumber cahaya terang.
-   - **`N09 8-Channel HSL` & `N10 Tone`:** Menghitung residu pergeseran `Hue / Sat / Lum` pada 8 sektor sudut warna serta residu 4 kuantil tonal (`Shadows, Blacks, Highlights, Whites`).
-4. **Node 12 (`CREATIVE_LUT`) Finishing Options:**
-   - **Mode A - *Auto-Match Built-in `LUT CutFlow` + Parameter Compensation*:** Membandingkan *fingerprint* Oklab 64-patch dengan 101 LUT bawaan, menerapkan kandidat terbaik ke Node 12, sekaligus mengkompensasi parameter `N03-N10` agar tidak menggandakan kontras/saturasi LUT.
-   - **Mode B - *Filmic PCHIP Residual `.cube` Baker*:** Membakar sisa kurva monotonik PCHIP 5-titik, *3-zone split-toning*, dan *8-sector hue warper* yang dihaluskan pada kisi 3D `33x33x33` Rec.709 di Node 12 tanpa matriks kovarians MKL.
+### Template 4: `Effect PowerGrade (20 Nodes - Pro Parallel)`
+```text
+(01) DENOISE -> (02) CST IN -> (03) WHITE BALANCE -> (04) EXPOSURE -> (05) CONTRAST
+   -> (06) SATURATION -> (07) SHADOW -> (08) HSL -> (09) COLOR CORR -> (10) MASKING [Compound]
+   ├──> (11) HALATION   ──┐
+   ├──> (12) GLOW       ──┼──> (14) Parallel FX Mixer 1
+   └──> (13) ANY EFFECT ──┘       ├──> (15) VIGNETTE    ──┐
+                                  ├──> (16) RADIAL BLUR ──┼──> (18) Parallel Optics Mixer 2
+                                  └──> (17) LENS BLUR   ──┘       └──> (19) CST OUT -> (20) LUT
+```
 
 ---
 
-## 5. Dual-Editing & Per-Clip State Persistence
-
-DaVinci Resolve 21 Scripting API menyediakan `SetCDL()`, `SetNodeEnabled()`, `SetLUT()`, dan `GetLUT()`, tetapi **tidak menyediakan `GetCDL()`** maupun pembacaan parameter internal OFX/DCTL. Untuk memenuhi spesifikasi **2 Pilihan Edit (1. Via Node Grade atau 2. Via Plugin)**:
-
-1. **Per-Node Selective Write:** Mengubah slider `Exposure` hanya memanggil `SetCDL` pada `NodeIndex = 4` (`N04`). Node `N03`, `N05`, `N06`, dst. sama sekali tidak disentuh.
-2. **Per-Node Manual Lock (`[Lock]` Toggle):** Jika user memutar *Color Wheels* secara manual pada sebuah node di Resolve, user dapat mencentang `[Lock]` pada baris node tersebut di panel CutFlow agar slider maupun *Selective Sync* tidak menimpa koreksi manualnya.
-3. **2-Way Node 12 LUT Read-Back:** Menggunakan `clip.GetLUT(12)` untuk mendeteksi secara langsung apabila user mengganti `.cube` LUT lewat klik kanan di *Node Graph* Resolve.
-4. **Per-Clip Metadata Memory (`CutFlow_State`):** Seluruh nilai slider, angka manual, dan status *Lock* disimpan sebagai JSON ke `clip.SetMetadata("CutFlow_State", ...)` ditambah *fallback cache* lokal berdasarkan `clip.GetUniqueId()`. Berpindah klip dan menekan `Sync Active Clip` langsung memulihkan seluruh nilai parameter klip tersebut.
-
----
-
-## 6. Struktur Direktori Workspace & Deployment
+## 3. Workspace Layout
 
 ```text
 CutFlow/
-├── SPEC.md                              # Dokumen spesifikasi kebutuhan awal
-├── GOALS.md                             # Visi produk, KPI, & batasan v1.0.0
-├── Architecture.md                      # Dokumen arsitektur teknis ini
-├── INSTALLATION_GUIDE.md                # Panduan instalasi & perakitan Master .drx
-├── CHANGELOG.md                         # Release notes & riwayat versi
-├── FEATURE_TRACKER.md                   # Matriks status implementasi fitur
-├── BUILD_LOG.md                         # Catatan build, audit LUT, & log installer
-├── README.md                            # Ringkasan repositori CutFlow
-├── LUT CutFlow/                         # 13 Kategori / 101 Built-in Rec.709 .cube LUTs
+├── .agents/skills/cutflow-davinci-resolve/SKILL.md  # Auto-discovered AI engineering skill
+├── SKILL.md                             # Root engineering & Resolve 21 knowledge base
+├── README.md                            # English overview & Plan B quick-start
+├── DESIGN.md                            # Teal #00dbc2 UI tokens & WCAG contrast table
+├── Architecture.md                      # Multi-template DWG & Photo Album architecture
+├── INSTALLATION_GUIDE.md                # Installation & template usage guide
+├── CHANGELOG.md                         # Release notes (v1.0.0 -> v1.4.0)
+├── FEATURE_TRACKER.md                   # Feature completion matrix
+├── BUILD_LOG.md                         # Engineering & verification build log
+├── LUT CutFlow/                         # 36 Categories / 244 Built-in Lancea_*.cube LUTs
 ├── assets/
-│   ├── dctl/
-│   │   ├── CutFlow_07_Halation_DWG.dctl # Shader Halation DWG (Node 07)
-│   │   ├── CutFlow_09_HSL_8Ch_DWG.dctl  # Shader 8-Ch HSL + Skin Lock (Node 09)
-│   │   └── CutFlow_10_Tone_DWG.dctl     # Shader Photographic Tone Pivot 0.336 (Node 10)
-│   └── master_templates/
-│       └── TEMPLATE_SPECS.json          # Definisi 5 Master Node Template (.drx)
+│   ├── dctl/                            # 3 Custom DaVinci Wide Gamut DCTL shaders
+│   └── master_templates/TEMPLATE_SPECS.json
 ├── src/
 │   ├── core/
-│   │   ├── constants.py                 # Indeks 12-Node, standar skala DaVinci, path
-│   │   ├── lut_catalog.py               # Multi-grid .cube parser (16^3-64^3) & indexer
-│   │   └── resolve_bridge.py            # API wrapper, SetCDL N03-06, Metadata, Sync
+│   │   ├── constants.py                 # 4 PowerGrade templates, CST profiles, 36 LUT categories
+│   │   ├── lut_catalog.py               # 244-LUT indexer & 64-patch Oklab matcher
+│   │   ├── photo_album_driver.py        # Resolve log sequence detector & Color Page Gallery driver
+│   │   └── resolve_bridge.py            # Plan B sequence router, dynamic role drivers & Batch Sync
 │   ├── color_engine/
-│   │   └── copy_param_solver.py         # Oklab Parametric Decomposer + Residual Baker
+│   │   ├── system_luts.py               # System CST, 8-Ch HSL & 4-Zone Tone .cube bakers
+│   │   ├── drx_builder.py               # Pure-Python 8/12/14/20-Node Zstd/Protobuf .drx compiler
+│   │   └── copy_param_solver.py         # DWG Reference Color Solver & PCHIP Residual Baker
 │   └── ui/
-│       └── panel_app.py                 # Fusion UIManager 4-Tab Panel (Slider + Input)
+│       └── panel_app.py                 # English Teal #00dbc2 Fusion UIManager Console
 ├── dist/
-│   └── CutFlow_Panel.py                 # Hasil bundle 1-file siap jalan di Resolve 21
+│   └── CutFlow_Panel.py                 # Single-file bundle deployed to Resolve 21 Scripts
 └── tools/
-    ├── build_single_file.py             # Bundler src/* -> dist/CutFlow_Panel.py
-    ├── install_resolve21.py             # Cross-platform installer (Win/macOS)
-    └── install_resolve21.ps1            # One-click PowerShell launcher (Windows)
+    ├── build_single_file.py             # Modular bundler + AST validator
+    ├── install_resolve21.py             # Cross-platform Resolve 21 Studio installer
+    └── install_resolve21.ps1            # 1-click Windows PowerShell installer
 ```

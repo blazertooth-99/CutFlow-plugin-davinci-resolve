@@ -1,39 +1,41 @@
-# CutFlow Studio v1.3.2 - Plugin Color Grading 12-Node CST, Native Photo Album & CopyCat Preset untuk DaVinci Resolve 21 Studio
+# CutFlow Studio v1.4.0 — Multi-Template PowerGrades, Automatic CST, Reference Color Match & 244 LUTs for DaVinci Resolve 21 Studio
 
-**CutFlow Studio** adalah plugin konsol *color grading*, *Photo Album workflow*, dan *CopyCat reference matcher* berbasis **12-Node Berlabel + Native ResolveFX Color Space Transform (CST)** untuk **DaVinci Resolve 21 Studio** (Windows & macOS, mendukung **Photo Page / Photo Album** maupun **Color Page / Video Timeline**).
+**CutFlow Studio** is a compact, beginner-friendly color grading console, multi-level **PowerGrade Node Builder**, and **Reference Color Matcher** for **DaVinci Resolve 21 Studio** (Windows & macOS), supporting both **Video Timelines** and manually created **Photo Albums** on the Color Page.
 
-CutFlow merakit otomatis struktur **12-Node DaVinci Wide Gamut** lengkap dengan efek asli **`CST IN` (Node 01)**, **`CST OUT` (Node 11)**, serta **Label Nama Fungsi di tiap Node** hanya dalam **1 klik** pada panel ringkas **`405 x 455 px`** yang ramah bagi pemula maupun profesional.
-
----
-
-## Fitur Utama CutFlow Studio `v1.3.2`
-
-1. **Native ResolveFX `CST IN` & `CST OUT` + Label 12-Node Otomatis (Tanpa `Alt+S` Manual):**
-   - Generator `.drx` murni Python (`drx_builder.py`) langsung memasang efek asli **ResolveFX `Color Space Transform`** di **Node 01 (`CST IN`)** dan **Node 11 (`CST OUT`)**, **Motion Effects Spatial NR** di **Node 02 (`DENOISE (NR)`)**, **ResolveFX Halation** di **Node 07 (`HALATION`)**, serta **ResolveFX Glow** di **Node 08 (`GLOW`)**.
-   - Seluruh 12 node otomatis memiliki **Node Label** jelas di *Node Graph* DaVinci Resolve (`CST IN`, `DENOISE (NR)`, `WHITE BALANCE`, `EXPOSURE`, `CONTRAST`, `SATURATION`, `HALATION`, `GLOW`, `HSL COLOR`, `TONE`, `CST OUT`, `CREATIVE LUT`).
-2. **Pilihan Eksplisit `Photo Album` Asli vs `Timeline` (Tanpa Generate Folder Baru):**
-   - Sama seperti menu klik kanan DaVinci Resolve, Anda bebas memilih menambah **`Photo Album`** atau **`Timeline`** dari media yang sudah dipilih di Media Pool:
-     - **`Photo Album` (`+ Photo Album` / `+ Tambah Foto`):** Menghasilkan objek **Photo Album asli DaVinci Resolve 21 (`Sm2MpPhotoAlbumClip` berikon tumpukan foto, bukan Timeline)** melalui workflow native `Create New Photo Album Using Selected Clips...` / `Add Photo(s) to Album` dengan output otomatis **Foto sRGB**.
-     - **`Timeline` (`+ Timeline`):** Menghasilkan **Timeline** standar DaVinci Resolve (`CreateTimelineFromClips` / `AppendToTimeline`).
-3. **Copy Preset ala *CopyCat / Pocket Grade* + `Before/After` & `Restore`:**
-   - Ekstrak warna dari foto referensi (`JPG / JPEG / PNG`) menjadi resep parameter nyata di Node `03..10` + `CutFlow_Copy_xxx.cube` di Node `12` yang **langsung bisa di-tweak** lewat slider!
-   - Dilengkapi tombol **`Before/After`** (membandingkan gambar asli kamera yang sudah ternormalisasi CST vs hasil grade) serta tombol **`Restore`** 1-klik untuk kembali ke warna sebelum Copy Preset.
-4. **101 Koleksi LUT Standar `CutFlow_xxxxxx.cube` & Tab ke-4 (`LUT`) Super Simple:**
-   - Seluruh **101 LUT bawaan** (13 kategori) dan seluruh LUT simpanan pengguna distandarisasi dengan template nama **`CutFlow_xxxxxx.cube`** (misal `CutFlow_Fuji_Classic_Neg.cube`, `CutFlow_Cyber_Neon_Night.cube`) agar langsung mudah dikenali.
-   - **Tab ke-4 (`LUT`)** dirancang ulang jauh lebih simpel: pilih kategori ramah pemula, klik nama LUT untuk *live preview* langsung ke Node 12, coba 3 rekomendasi terdekat Copy Preset, atau ketik nama untuk **menyimpan racikan warna Anda menjadi file `CutFlow_NamaAnda.cube`**.
-5. **Menu Sederhana & Ramah Pemula (WCAG 2.2 AAA Darkroom UI):**
-   - Pilihan menu kamera, output, 8 warna HSL (otomatis *live-apply* saat digeser), serta *Batch Sync* (`Salin ke Semua`) ditulis dengan bahasa yang mudah dipelajari pengguna baru.
+With **1 click**, CutFlow builds clean, clearly labeled **DaVinci Wide Gamut (DWG)** node graphs (from an **8-Node Beginner** layout up to a **20-Node Parallel Effect PowerGrade** with Compound Masking & Dual Parallel Mixers) complete with native **ResolveFX `Color Space Transform` (`CST IN` & `CST OUT`)** inside a focused **`424 x 480 px`** darkroom console accented in signature Teal (`#00dbc2`).
 
 ---
 
-## Syarat Sistem
+## Key Features in CutFlow Studio `v1.4.0`
 
-- **DaVinci Resolve 21 Studio** (Windows 10/11 atau macOS, installer resmi Blackmagic Design non-App Store).
-- **Python 3.10+** beserta paket `numpy` dan `pillow` (`python -m pip install numpy pillow`).
+1. **4 Selectable Node Grade / PowerGrade Templates (Beginner -> Pro Parallel):**
+   - **`Simple Grade (8 Nodes - Beginner)`:** Essential clean pipeline (`CST IN -> WHITE BALANCE -> EXPOSURE -> CONTRAST -> SATURATION -> SHADOW -> CST OUT -> LUT`).
+   - **`Standard Grade (12 Nodes - Balanced)`:** Balanced DWG pipeline adding `DENOISE`, `HALATION`, `GLOW`, `8-Color HSL`, and `4-Zone SHADOW / TONE`.
+   - **`Masking Grade (14 Nodes - Intermediate)`:** Adds `COLOR CORR`, `VIGNETTE`, a native **Compound `MASKING` Node** (`SUBJECT MASK -> BG MASK`), and `BLUR`.
+   - **`Effect PowerGrade (20 Nodes - Pro Parallel)`:** Full studio PowerGrade topology featuring a **Compound `MASKING` Node** feeding **Parallel FX Mixer 1** (`HALATION` / `GLOW` / `ANY EFFECT`) and **Parallel Optics Mixer 2** (`VIGNETTE` / `RADIAL BLUR` / `LENS BLUR`) into `CST OUT -> LUT`.
+   - Automatically syncs all 4 templates into Resolve's **`CutFlow PowerGrades`** Gallery album for drag-and-drop reuse anytime.
+2. **Plan B Seamless `Photo Album` & `Video Timeline` Detection:**
+   - Create your **Photo Album** or **Timeline** manually in DaVinci Resolve's Media Pool, switch to the **Color Page**, and open CutFlow.
+   - CutFlow automatically detects whether your active sequence on screen is a **`Photo Album`** (`Sm2MpPhotoAlbumClip`) or a **`Timeline`** (`Sm2Timeline`) and applies full labeled node grades, live sliders, Reference Color Match, and **Batch Apply to All** cleanly to both!
+3. **Match Reference Color (Copy Preset) + `Before/After` & `Restore`:**
+   - Extract the look of any reference image (`JPG / JPEG / PNG`) into editable **Primary**, **Shadow/Tone**, **8-Color HSL**, and **3D Residual / Matched LUT** nodes.
+   - Includes a live **`Before/After`** toggle (keeps `CST IN` & `CST OUT` active so LOG/camera footage stays normalized) and 1-click **`Restore`**.
+4. **244 Built-in `.cube` Film & Creative LUTs Across 36 Categories + Custom LUT Baker:**
+   - Ships with **244 curated `.cube` LUTs** organized across **36 themed categories** (*Kodachrome 64*, *Kodak Portra 160/400/800*, *Fujifilm Simulations*, *Lancea Signature*, *Dazzcam Inspired*, *Digicam Y2K*, *Hollywood Blockbuster*, *Cinematic Viral*, *Lightroom Aesthetic*, and more).
+   - Bake any manual or Reference-Matched grade into a standalone 33x33x33 **`CutFlow_YourName.cube`** LUT in 1 click.
+5. **Refined English Darkroom UI with Signature Teal (`#00dbc2`):**
+   - Full English interface, WCAG 2.2 AAA measured contrast (`10.5:1` dark ink on `#00dbc2`), and an unclipped 2-line semantic status footer.
 
 ---
 
-## Instalasi Cepat
+## System Requirements
+
+- **DaVinci Resolve 21 Studio** (Windows 10/11 or macOS, official Blackmagic Design installer — non-App Store).
+- **Python 3.10+** with `numpy` and `pillow` (`python -m pip install numpy pillow`).
+
+---
+
+## Quick Installation
 
 ### Windows (PowerShell)
 ```powershell
@@ -43,7 +45,7 @@ python -m pip install numpy pillow
 powershell -ExecutionPolicy Bypass -File ".\tools\install_resolve21.ps1"
 ```
 
-### macOS / Lintas Platform (Terminal)
+### macOS / Cross-Platform (Terminal)
 ```bash
 git clone https://github.com/blazertooth-99/CutFlow-plugin-davinci-resolve.git
 cd CutFlow
@@ -51,18 +53,26 @@ python3 -m pip install numpy pillow
 python3 tools/install_resolve21.py
 ```
 
-### Membuka CutFlow di DaVinci Resolve 21 Studio
-1. Buka **DaVinci Resolve 21 Studio** (jika Resolve sudah terbuka saat install, klik **Project Settings -> Color Management -> Lookup Tables -> `Update Lists`** atau restart Resolve 1x).
-2. Buka menu **Workspace -> Scripts -> Utility -> `CutFlow_Panel`** (atau **Scripts -> Color -> `CutFlow_Panel`**).
-3. Untuk foto: **Import foto -> pilih (select) foto di Media Pool -> ketik nama Photo Album di bar atas -> klik `+ Buat Album`**.
-4. Di tab **`Setup`**, pilih **`Kamera`** dan **`Output`**, lalu klik **`Pasang 12-Node + CST Berlabel`**.
+---
+
+## Quick-Start Workflow (Plan B)
+
+1. **Create Your Sequence in DaVinci Resolve:**
+   - Import your photos or video clips into Resolve's **Media Pool**, right-click your selected items, and choose **`Create New Photo Album Using Selected Clips...`** (for photos) or **`Create New Timeline Using Selected Clips...`** (for video).
+2. **Open on Color Page & Launch CutFlow:**
+   - Switch to the **Color Page** and open **Workspace -> Scripts -> Utility -> `CutFlow_Panel`** (or **Scripts -> Color -> `CutFlow_Panel`**).
+3. **Apply a Labeled Node Grade Template:**
+   - In Tab **`Setup`**, select your **`Template`** (8, 12, 14, or 20-Node PowerGrade), **`Camera`**, and **`Output`**, then click **`Apply Node Template + CST`**.
+4. **Grade, Match Reference, Audition 244 LUTs & Batch Sync:**
+   - Match a reference image in **`Setup`**, fine-tune **`Primary`** & **`Color & FX`**, browse **36 categories / 244 LUTs** in **`LUT`**, and copy your grade across all photos/clips in **`Batch`**.
 
 ---
 
-## Ringkasan Pembaruan `v1.3.1` (2026-12-10)
-- **True Native `Photo Album` vs `Timeline`:** Memperbaiki fitur tambah **Photo Album** agar benar-benar membuat objek **Photo Album asli DaVinci Resolve (`Sm2MpPhotoAlbumClip`)** dan bukan Timeline, lengkap dengan pilihan dropdown **`Photo Album`** atau **`Timeline`** seperti bawaan DaVinci Resolve.
-- **CST In & CST Out Asli + Label 12-Node (`v1.3.0`):** Node 01 (`CST IN`) dan Node 11 (`CST OUT`) memasang efek native ResolveFX `Color Space Transform` otomatis beserta label fungsi lengkap di ke-12 node.
-- **Template Nama `CutFlow_xxxxxx.cube` (`v1.3.0`):** Seluruh 101 LUT bawaan dan LUT simpanan pengguna memakai awalan `CutFlow_`.
-- **UI Ramah Pemula & Tab 4 (`LUT`) Simple (`v1.3.0`):** Dropdown sederhana, *auto-live* HSL & LUT, sakelar **`Before/After`**, tombol **`Restore`** CopyCat, dan **Simpan LUT `CutFlow_xxxxxx.cube`**.
+## Documentation Index
 
-Lihat riwayat lengkap rilis (`v1.0.0` s/d `v1.3.1`) di [CHANGELOG.md](./CHANGELOG.md).
+- [CHANGELOG.md](./CHANGELOG.md) — Full version history (`v1.0.0` through `v1.4.0`)
+- [INSTALLATION_GUIDE.md](./INSTALLATION_GUIDE.md) — Step-by-step setup & node template guide
+- [Architecture.md](./Architecture.md) — Multi-template DWG pipeline, Photo Album Gallery driver & `.drx` protobuf spec
+- [DESIGN.md](./DESIGN.md) — Teal `#00dbc2` Darkroom UI tokens & WCAG 2.2 contrast measurements
+- [SKILL.md](./SKILL.md) — DaVinci Resolve 21 engineering learnings & AI agent reference
+- [FEATURE_TRACKER.md](./FEATURE_TRACKER.md) & [BUILD_LOG.md](./BUILD_LOG.md) — Feature matrix & build verification logs

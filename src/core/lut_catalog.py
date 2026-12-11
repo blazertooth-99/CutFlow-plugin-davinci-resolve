@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.3.0 - Multi-Grid CutFlow_xxxxxx .cube LUT Catalog & Oklab Matcher
-Supports 16^3, 32^3, 33^3, and 64^3 .cube files as well as negative/unclipped domains.
+CutFlow Studio v1.4.0 - Multi-Grid 36-Category / 244-LUT Catalog & Oklab Perceptual Matcher
+Supports 16^3, 17^3, 32^3, 33^3, 64^3, and 65^3 .cube files across all 36 built-in CutFlow
+LUT categories (Lancea_*.cube) as well as user-saved CutFlow_xxxxxx.cube custom LUTs.
 """
 
 import os
+import re
 import json
 
 try:
@@ -54,40 +56,34 @@ def _rgb_patches_to_oklab(rgb_arr):
     return np.stack([L, a, b_o], axis=-1)
 
 
+def _make_compact_short_name(stem):
+    """Create a concise human-readable label for compact UI buttons while preserving full stem in dropdowns."""
+    s = re.sub(r"^(?:Lancea|CutFlow)[_\-\s]+", "", str(stem or ""), flags=re.IGNORECASE)
+    s = re.sub(r"(?:[_\-\s]*Rec709)$", "", s, flags=re.IGNORECASE)
+    s = s.replace("_", " ").strip()
+    return s or str(stem or "LUT")
+
+
 class LutCatalog:
-    """Indexes all 13 categories / 101+ CutFlow_xxxxxx .cube LUTs and supports Oklab visual matching."""
+    """Indexes all 36 categories / 244+ .cube LUTs and supports fast Oklab visual matching."""
+
+    CUSTOM_CATEGORY_KEY = "99_Custom_CutFlow"
 
     def __init__(self, extra_roots=None):
         self.categories = {}
         self.category_labels = {}
         self.all_entries = []
         self.root_dir = self._detect_lut_root(extra_roots)
-        self._fingerprint_cache_path = os.path.join(STATE_CACHE_DIR, "lut_fingerprints_v3.json")
+        self._fingerprint_cache_path = os.path.join(STATE_CACHE_DIR, "lut_fingerprints_v4.json")
         self._fingerprints = None
         self.refresh()
 
     @staticmethod
-    def _has_cutflow_named_luts(path):
+    def _count_readable_cubes(path):
         if not path or not os.path.isdir(path):
-            return False
-        try:
-            for cat_name in os.listdir(path):
-                cat_dir = os.path.join(path, cat_name)
-                if not os.path.isdir(cat_dir):
-                    continue
-                for fname in os.listdir(cat_dir):
-                    if fname.lower().endswith(".cube") and fname.startswith("CutFlow_"):
-                        with open(os.path.join(cat_dir, fname), "r", encoding="utf-8", errors="ignore") as f:
-                            f.read(64)
-                        return True
-        except Exception:
-            return False
-        return False
-
-    @staticmethod
-    def _is_readable_lut_root(path):
-        if not path or not os.path.isdir(path):
-            return False
+            return 0
+        count = 0
+        checked_read = False
         try:
             for cat_name in os.listdir(path):
                 cat_dir = os.path.join(path, cat_name)
@@ -95,12 +91,14 @@ class LutCatalog:
                     continue
                 for fname in os.listdir(cat_dir):
                     if fname.lower().endswith(".cube"):
-                        with open(os.path.join(cat_dir, fname), "r", encoding="utf-8", errors="ignore") as f:
-                            f.read(64)
-                        return True
+                        if not checked_read:
+                            with open(os.path.join(cat_dir, fname), "r", encoding="utf-8", errors="ignore") as f:
+                                f.read(64)
+                            checked_read = True
+                        count += 1
         except Exception:
-            return False
-        return False
+            return 0
+        return count
 
     def _detect_lut_root(self, extra_roots=None):
         candidates = []
@@ -111,14 +109,18 @@ class LutCatalog:
         repo_dir = _repo_fallback_lut_dir()
         if repo_dir:
             candidates.append(repo_dir)
-        # Prefer root that already contains the updated CutFlow_xxxxxx.cube template names
+
+        best_path = INSTALLED_CUTFLOW_LUT_DIR
+        best_count = 0
         for path in candidates:
-            if self._has_cutflow_named_luts(path):
+            cnt = self._count_readable_cubes(path)
+            # If installed Resolve LUT directory already has the full v1.4.0 collection (>=200 LUTs), prefer it first
+            if path == INSTALLED_CUTFLOW_LUT_DIR and cnt >= 200:
                 return path
-        for path in candidates:
-            if self._is_readable_lut_root(path):
-                return path
-        return INSTALLED_CUTFLOW_LUT_DIR
+            if cnt > best_count:
+                best_count = cnt
+                best_path = path
+        return best_path
 
     def refresh(self):
         self.categories = {}
@@ -144,9 +146,7 @@ class LutCatalog:
                 abs_path = os.path.join(cat_dir, fname)
                 rel_to_resolve = self._compute_resolve_relative_path(abs_path, cat_name, fname)
                 stem = os.path.splitext(fname)[0]
-                if not stem.startswith("CutFlow_"):
-                    stem = os.path.splitext(format_cutflow_lut_filename(fname))[0]
-                short_title = stem[len("CutFlow_"):].replace("_", " ").strip() or stem
+                short_title = _make_compact_short_name(stem)
                 entry = {
                     "category": cat_name,
                     "category_label": friendly_cat,
@@ -164,7 +164,7 @@ class LutCatalog:
                 self.categories[cat_name] = items
                 self.category_labels[cat_name] = friendly_cat
 
-        # Also index user-saved CutFlow_xxxxxx.cube presets so they appear immediately in Tab 4
+        # Index user-saved CutFlow_xxxxxx.cube custom LUTs
         custom_items = []
         seen_custom = set()
         for custom_dir in (INSTALLED_CUTFLOW_COPY_DIR, USER_CUSTOM_LUTS_DIR):
@@ -182,12 +182,10 @@ class LutCatalog:
                 else:
                     rel_to_resolve = abs_path
                 stem = os.path.splitext(fname)[0]
-                if not stem.startswith("CutFlow_"):
-                    stem = os.path.splitext(format_cutflow_lut_filename(fname))[0]
-                short_title = stem[len("CutFlow_"):].replace("_", " ").strip() or stem
+                short_title = _make_compact_short_name(stem)
                 entry = {
-                    "category": "14_Custom_CutFlow",
-                    "category_label": CATEGORY_FRIENDLY_NAMES.get("14_Custom_CutFlow", "LUT Saya (Custom)"),
+                    "category": self.CUSTOM_CATEGORY_KEY,
+                    "category_label": CATEGORY_FRIENDLY_NAMES.get(self.CUSTOM_CATEGORY_KEY, "My Custom LUTs"),
                     "filename": fname,
                     "cutflow_name": stem,
                     "display_name": stem,
@@ -198,9 +196,9 @@ class LutCatalog:
                 custom_items.append(entry)
                 self.all_entries.append(entry)
         if custom_items:
-            self.categories["14_Custom_CutFlow"] = custom_items
-            self.category_labels["14_Custom_CutFlow"] = CATEGORY_FRIENDLY_NAMES.get(
-                "14_Custom_CutFlow", "LUT Saya (Custom)"
+            self.categories[self.CUSTOM_CATEGORY_KEY] = custom_items
+            self.category_labels[self.CUSTOM_CATEGORY_KEY] = CATEGORY_FRIENDLY_NAMES.get(
+                self.CUSTOM_CATEGORY_KEY, "My Custom LUTs"
             )
 
     @staticmethod
@@ -225,7 +223,7 @@ class LutCatalog:
         return len(self.all_entries)
 
     def find_by_resolve_lut_value(self, lut_val):
-        """Match a string returned by Graph.GetLUT(12) back to a catalog item (supports legacy & CutFlow_ names)."""
+        """Match a string returned by Graph.GetLUT() back to a catalog item."""
         if not lut_val:
             return None
         norm_target = lut_val.replace("\\", "/").lower().strip()
@@ -316,7 +314,7 @@ class LutCatalog:
         return result
 
     def match_top_k_luts(self, target_64_rgb, top_k=3):
-        """Rank all 101 built-in CutFlow_xxxxxx LUTs by weighted Oklab perceptual distance."""
+        """Rank all 244+ built-in CutFlow LUTs by weighted CIE Oklab perceptual distance."""
         if not HAS_NUMPY or not self.all_entries:
             return []
         fps = self.ensure_fingerprints()

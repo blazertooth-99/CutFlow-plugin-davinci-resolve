@@ -4,6 +4,34 @@ Seluruh perubahan penting, perbaikan bug, pembaruan mesin warna, dan perombakan 
 
 ---
 
+## [1.4.0] - 2026-12-11
+
+### Release Summary (`CutFlow Studio v1.4.0` - Plan B Sequence Detection, 4 Multi-Level PowerGrades, English Teal `#00dbc2` UI, 244 LUTs & `SKILL.md`)
+Release `v1.4.0` implements the complete **Plan B + PowerGrade CutFlow** specification: removing the in-plugin Add Photo Album / Add Timeline bar in favor of 100% reliable manual Photo Album & Timeline detection (`davinci_resolve.log` + Media Pool + Color Page Gallery driver), introducing **4 selectable Node Grade / PowerGrade Templates** (8-Node Beginner up to 20-Node Pro Parallel with Compound Masking & Dual Parallel Mixers), refreshing the UI in **100% English** with signature **Teal (`#00dbc2`)**, indexing **244 built-in `.cube` LUTs across 36 categories**, and adding **`SKILL.md`**.
+
+### Added, Changed & Fixed (`v1.4.0`)
+- **Plan B Workflow & Ground-Truth `Photo Album` vs `Timeline` Detection (`src/core/photo_album_driver.py`, `src/core/resolve_bridge.py`):**
+  - Removed ONLY the Header Row 2 Add Photo Album / Add Timeline creation bar (`CmbSyncTarget`, `EdtAlbumName`, `BtnSyncMedia`); users create Photo Albums or Timelines natively in DaVinci Resolve's Media Pool.
+  - Added `detect_active_sequence_from_resolve_log()` (`Current sequence (<Name>) is changed`) cross-referenced against `list_existing_photo_album_names()` (`Sm2MpPhotoAlbumClip`) and `_get_all_sm2timeline_names()` (`Sm2Timeline`) so active Photo Albums are never confused with background Timelines in Resolve `21.0.4`.
+  - Added `PhotoAlbumVirtualClipProxy` + `apply_drx_via_gallery_to_photo_album()` (`Project.GetGallery()` -> `"CutFlow Live"` Still Album + Color Page Gallery `Apply Grade` using strictly Qt5-supported `UIA_Name = 30005` & `ControlType = 30003` + calibrated `< 45ms` middle-click and `Ctrl+A` Batch Apply) plus full-state Primary CDL + 3D `.cube` LUT baking inside `.drx` files and companion `96x54` `.png` thumbnails.
+- **4 Multi-Level Node Grade / PowerGrade Templates (`src/core/constants.py`, `src/color_engine/drx_builder.py`):**
+  - `Simple Grade (8 Nodes - Beginner)`: 2x4 clean essential DWG layout.
+  - `Standard Grade (12 Nodes - Balanced)`: 2x6 balanced DWG layout with Denoise, Halation, Glow, 8-Ch HSL & Shadow/Tone.
+  - `Masking Grade (14 Nodes - Intermediate)`: 3-row layout with Vignette, native **Compound `MASKING` Node (`F7.8 = 126`)**, and Blur.
+  - `Effect PowerGrade (20 Nodes - Pro Parallel)`: Full studio layout matching the FigJam `Power Grade CutFlow` diagram with Compound `MASKING` + **Parallel FX Mixer 1 (`F7.8 = 68`: Halation / Glow / Any Effect)** + **Parallel Optics Mixer 2 (`F7.8 = 68`: Vignette / Radial Blur / Lens Blur)** + `CST OUT -> LUT`.
+  - Automatically syncs all 4 templates into Resolve's **`CutFlow PowerGrades`** Gallery album.
+- **Signature Teal (`#00dbc2`) English Darkroom UI & Unclipped Footer (`src/ui/panel_app.py`, `DESIGN.md`):**
+  - Switched the entire CutFlow plugin UI, tooltips, and diagnostics to clear **English**.
+  - Updated primary buttons, active tabs, focus borders, and slider fill to **Teal `#00dbc2`** (`10.5:1` WCAG AAA dark ink `#0B1413`).
+  - Removed `"CopyCat"` branding text from Section 2 (`"2. Match Reference Color (Copy Preset)"`) and diagnostics.
+  - Fixed bottom status/alert text clipping by expanding `LblAlertBanner` to `MinimumSize: [0, 44]` (`MaximumSize: [16777215, 52]`, `WordWrap: True`) inside a `424 x 480 px` console window.
+- **36-Category / 244-LUT Collection (`LUT CutFlow/`, `src/core/lut_catalog.py`, `tools/install_resolve21.py`):**
+  - Indexed and synced all **244 `Lancea_*.cube` LUTs across 36 categories** into `Support/LUT/CutFlow/` while cleaning obsolete legacy category folders and updating the Oklab 64-patch matcher (`lut_fingerprints_v4.json`).
+- **Engineering Knowledge Base (`SKILL.md` & `.agents/skills/cutflow-davinci-resolve/SKILL.md`):**
+  - Documented Resolve 21 `Sm2MpPhotoAlbumClip` internals, `.drx` Zstd/Protobuf node types (`44`, `68`, `126`), verified `Project.db` CDL/LUT tags, and Qt 5.15 `qwindows.dll` UIA rules.
+
+---
+
 ## [1.3.2] - 2026-12-10
 
 ### Ringkasan Rilis (`CutFlow Studio v1.3.2` - Crash-Free Native Photo Album Automation for Thumbnail & List View)

@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.3.0 - DWG Pipeline-Aware CopyCat Preset Solver & Filmic Residual LUT Baker
+CutFlow Studio v1.4.0 - DWG Pipeline-Aware Reference Color Solver & Filmic Residual LUT Baker
 
-Upgrades in v1.3.0:
+Upgrades in v1.4.0:
 1. Exact sRGB-in / sRGB-out symmetry for Photo Album Copy Preset (`out_srgb=True`), eliminating
    2.4 vs sRGB toe gamma drift on still photos.
-2. Standardized `CutFlow_xxxxxx.cube` naming and `TITLE` header on generated residual LUTs.
-3. Pocket Grade / CopyCat-style `recipe_summary` readout so beginners immediately see which
-   sliders (WB, Exposure, Contrast, Tone, HSL, LUT) were populated and can tweak them live.
+2. Standardized `CutFlow_xxxxxx.cube` naming and `TITLE` header on generated residual LUTs, plus
+   Oklab perceptual matching across all 36 categories / 244 built-in CutFlow LUTs.
+3. Clear English `recipe_summary` readout so users immediately see which sliders (WB, Exposure,
+   Contrast, Tone, HSL, LUT) were populated and can tweak them live.
 """
 
 import os
@@ -911,7 +912,7 @@ def decompose_reference_to_12nodes(
     - lut_mode_idx == 2 : Pure Parametric Nodes N03..N10 only (no LUT touched on Node 12)
     """
     if not HAS_IMAGE_DEPS:
-        raise RuntimeError("Library 'numpy' dan 'pillow' belum terpasang di Python DaVinci Resolve.")
+        raise RuntimeError("Python packages 'numpy' and 'pillow' are not installed in DaVinci Resolve's Python environment.")
 
     src_2d = _load_rgb_2d(src_img_path, max_dim=256)
     ref_2d = _load_rgb_2d(ref_img_path, max_dim=256)
@@ -975,7 +976,7 @@ def decompose_reference_to_12nodes(
         cube_title = os.path.splitext(format_cutflow_lut_filename(os.path.basename(out_residual_cube_path)))[0]
         with open(out_residual_cube_path, "w", encoding="utf-8", newline="\n") as f:
             f.write(f'TITLE "{cube_title}"\n')
-            f.write("# CutFlow Studio v1.3 - Post-CST Rec.709 / sRGB Creative Residual (Node 12)\n")
+            f.write("# CutFlow Studio v1.4 - Post-CST Rec.709 / sRGB Creative Residual\n")
             f.write(f"LUT_3D_SIZE {lut_size}\n")
             f.write("DOMAIN_MIN 0.0 0.0 0.0\n")
             f.write("DOMAIN_MAX 1.0 1.0 1.0\n\n")
@@ -983,7 +984,7 @@ def decompose_reference_to_12nodes(
             f.writelines(lines)
         written_cube = out_residual_cube_path
 
-    # Build beginner-friendly CopyCat recipe summary
+    # Build beginner-friendly English Reference Match recipe summary
     active_hsl_names = []
     ch_label_map = {k: lbl.split("(")[0].strip() for k, lbl in HSL_CHANNELS}
     for ch_k, ch_vals in (params.get("hsl") or {}).items():
@@ -991,9 +992,9 @@ def decompose_reference_to_12nodes(
         if mag >= 8:
             active_hsl_names.append((mag, ch_label_map.get(ch_k, ch_k)))
     active_hsl_names.sort(reverse=True)
-    hsl_tag = ", ".join(nm for _, nm in active_hsl_names[:2]) if active_hsl_names else "Netral"
+    hsl_tag = ", ".join(nm for _, nm in active_hsl_names[:2]) if active_hsl_names else "Neutral"
 
-    lut_tag = "Tanpa LUT"
+    lut_tag = "None"
     if lut_mode_idx == 0 and written_cube:
         lut_tag = os.path.splitext(os.path.basename(written_cube))[0]
     elif lut_mode_idx == 1 and top_lut_matches:
@@ -1015,8 +1016,8 @@ def decompose_reference_to_12nodes(
 
 def bake_full_grade_to_cutflow_cube(out_cube_path, state, node12_cube_path="", lut_size=33, out_srgb=False):
     """
-    Bake the active clip's post-CST look (Nodes 03..10 + optional Node 12 LUT) into a standalone
-    33^3 `CutFlow_xxxxxx.cube` file so users can save any manual or CopyCat grade as a LUT!
+    Bake the active clip's post-CST look (Primary + HSL + Tone + optional Creative LUT) into a standalone
+    33^3 `CutFlow_xxxxxx.cube` file so users can save any manual or Reference Match grade as a LUT!
     """
     if not HAS_IMAGE_DEPS:
         return None
@@ -1039,7 +1040,7 @@ def bake_full_grade_to_cutflow_cube(out_cube_path, state, node12_cube_path="", l
     cube_title = os.path.splitext(format_cutflow_lut_filename(os.path.basename(out_cube_path)))[0]
     with open(out_cube_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(f'TITLE "{cube_title}"\n')
-        f.write("# CutFlow Studio v1.3 - Saved CutFlow_xxxxxx 3D LUT\n")
+        f.write("# CutFlow Studio v1.4 - Saved CutFlow_xxxxxx 3D LUT\n")
         f.write(f"LUT_3D_SIZE {lut_size}\n")
         f.write("DOMAIN_MIN 0.0 0.0 0.0\n")
         f.write("DOMAIN_MAX 1.0 1.0 1.0\n\n")

@@ -1,12 +1,14 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-CutFlow Studio v1.3.2 - Automated Installer for DaVinci Resolve 21 Studio (Windows & macOS)
-1. Builds dist/CutFlow_Panel.py (8 modules including Native Photo Album Driver, DRX CST Builder & CopyCat UI)
-2. Pre-generates 3 labeled Master .drx templates with real ResolveFX CST IN (Node 01) & CST OUT (Node 11)
+CutFlow Studio v1.4.0 - Automated Installer for DaVinci Resolve 21 Studio (Windows & macOS)
+1. Builds dist/CutFlow_Panel.py (8 modules: Multi-Template PowerGrade DRX Builder, Plan B Photo Album
+   Sequence Detector & Gallery Driver, Reference Color Solver, 244-LUT Catalog, Teal English UI)
+2. Pre-generates all 4 Node Grade Master .drx Templates (8, 12, 14, and 20-Node Parallel PowerGrade)
+   plus 3 Output CST .drx profiles with companion .png thumbnails
 3. Pre-bakes System Color Science .cube LUTs & deploys 3 DWG DCTL shaders
 4. Deploys CutFlow_Panel.py to Resolve Scripts (Utility & Color)
-5. Syncs all 13 categories (101 CutFlow_xxxxxx.cube LUTs) to Support/LUT/CutFlow/, removing old pre-v1.3 duplicates
+5. Syncs all 36 categories (244 Lancea_*.cube LUTs) to Support/LUT/CutFlow/, removing obsolete pre-v1.4 folders/files
 6. Prepares ~/CutFlow_Studio/ working directories & verifies Python dependencies
 """
 
@@ -22,7 +24,7 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 from tools.build_single_file import build_bundle
-from src.core.constants import MASTER_TEMPLATES
+from src.core.constants import DEFAULT_NODE_TEMPLATE_LABEL, MASTER_TEMPLATES, NODE_GRADE_TEMPLATES, PLUGIN_VERSION
 from src.color_engine.system_luts import build_all_system_luts
 from src.color_engine.drx_builder import build_cutflow_12node_drx
 
@@ -73,7 +75,7 @@ def try_copy_file(src, dst_dir, filename=None):
 
 def run_installation():
     report = {
-        "version": "1.3.2",
+        "version": PLUGIN_VERSION,
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "python_executable": sys.executable,
         "python_version": sys.version.split()[0],
@@ -93,14 +95,14 @@ def run_installation():
     }
 
     print("=" * 76)
-    print(" CutFlow Studio v1.3.2 - DaVinci Resolve 21 Studio Automated Installer")
+    print(f" CutFlow Studio v{PLUGIN_VERSION} - DaVinci Resolve 21 Studio Automated Installer")
     print("=" * 76)
 
     # 1. Bundle dist/CutFlow_Panel.py
     bundle_path = build_bundle()
     report["bundle_path"] = bundle_path
 
-    # 2. Prepare ~/CutFlow_Studio user working folders & pre-generate 3 labeled CST Master .drx files
+    # 2. Prepare ~/CutFlow_Studio user working folders & pre-generate 4 PowerGrade .drx + 3 CST .drx files
     work_root = os.path.join(os.path.expanduser("~"), "CutFlow_Studio")
     for sub in ("Master_Templates", "Presets", "State_Cache", "Temp", "Custom_LUTs"):
         p = os.path.join(work_root, sub)
@@ -116,16 +118,32 @@ def run_installation():
             except OSError:
                 pass
 
+    for n_lbl, n_info in NODE_GRADE_TEMPLATES.items():
+        out_drx = os.path.join(master_drx_dir, n_info["file"])
+        build_cutflow_12node_drx(
+            out_drx,
+            template_label="Standard Video (Rec.709)",
+            camera_label="Standard / Non-LOG (Rec.709)",
+            node_template_label=n_lbl,
+        )
+        report["generated_master_drxs"].append(out_drx)
+        print(f"[DRX OK]    Generated {n_info['num_nodes']}-Node PowerGrade Template -> {out_drx}")
+
     for tmpl_label, tmpl_info in MASTER_TEMPLATES.items():
         cam_default = (
-            "Foto Kamera / HP (sRGB)"
+            "Camera / Phone Photo (sRGB)"
             if tmpl_info["id"] == "photo_album_srgb"
-            else "Standar / Non-LOG (Rec.709)"
+            else "Standard / Non-LOG (Rec.709)"
         )
         out_drx = os.path.join(master_drx_dir, tmpl_info["file"])
-        build_cutflow_12node_drx(out_drx, template_label=tmpl_label, camera_label=cam_default)
+        build_cutflow_12node_drx(
+            out_drx,
+            template_label=tmpl_label,
+            camera_label=cam_default,
+            node_template_label=DEFAULT_NODE_TEMPLATE_LABEL,
+        )
         report["generated_master_drxs"].append(out_drx)
-        print(f"[DRX OK]    Generated 12-Node Labeled + CST .drx -> {out_drx}")
+        print(f"[DRX OK]    Generated CST Profile .drx -> {out_drx}")
 
     spec_json = os.path.join(ROOT_DIR, "assets", "master_templates", "TEMPLATE_SPECS.json")
     if os.path.exists(spec_json):
@@ -190,7 +208,7 @@ def run_installation():
                     dst = try_copy_file(os.path.join(dctl_src_dir, fname), fallback_dctl)
                     report["installed_dctls"].append(dst)
 
-    # 6. Sync all 13 categories / 101 CutFlow_xxxxxx.cube LUTs & remove legacy non-CutFlow_ duplicates
+    # 6. Sync all 36 categories / 244 Lancea_*.cube LUTs & clean obsolete pre-v1.4 categories/files
     lut_src_root = os.path.join(ROOT_DIR, "LUT CutFlow")
     lut_dst_root = os.path.join(paths["lut_root"], "CutFlow")
     copy_preset_dir = os.path.join(paths["lut_root"], "CutFlow_CopyPresets")
@@ -208,18 +226,31 @@ def run_installation():
             target_lut_root = os.path.join(work_root, "CutFlow_LUTs")
             os.makedirs(target_lut_root, exist_ok=True)
 
+        valid_src_cats = {
+            c for c in os.listdir(lut_src_root) if os.path.isdir(os.path.join(lut_src_root, c))
+        }
+
+        removed_legacy = 0
+        # Remove obsolete category directories from earlier versions that are no longer in LUT CutFlow/
+        for existing_cat in list(os.listdir(target_lut_root)):
+            existing_cat_dir = os.path.join(target_lut_root, existing_cat)
+            if os.path.isdir(existing_cat_dir) and existing_cat not in valid_src_cats:
+                try:
+                    for old_f in os.listdir(existing_cat_dir):
+                        if old_f.lower().endswith(".cube"):
+                            removed_legacy += 1
+                    shutil.rmtree(existing_cat_dir)
+                except OSError:
+                    pass
+
         cat_count = 0
         lut_count = 0
-        removed_legacy = 0
-        for cat_name in sorted(os.listdir(lut_src_root)):
+        for cat_name in sorted(valid_src_cats):
             src_cat = os.path.join(lut_src_root, cat_name)
-            if not os.path.isdir(src_cat):
-                continue
             dst_cat = os.path.join(target_lut_root, cat_name)
             os.makedirs(dst_cat, exist_ok=True)
 
             valid_src_files = {f for f in os.listdir(src_cat) if f.lower().endswith(".cube")}
-            # Remove stale pre-v1.3 LUT filenames inside each category folder
             for existing_f in list(os.listdir(dst_cat)):
                 if existing_f.lower().endswith(".cube") and existing_f not in valid_src_files:
                     try:
@@ -241,11 +272,11 @@ def run_installation():
         report["removed_legacy_luts"] = removed_legacy
         report["installed_lut_target"] = target_lut_root
         print(
-            f"[LUT OK]    Synced {lut_count} CutFlow_xxxxxx.cube LUTs across {cat_count} categories "
+            f"[LUT OK]    Synced {lut_count} .cube LUTs across {cat_count} categories "
             f"(cleaned {removed_legacy} legacy files) -> {target_lut_root}"
         )
 
-    # 7. Check numpy & pillow dependencies for CopyCat Preset
+    # 7. Check numpy & pillow dependencies for Reference Color Match
     for pkg, import_name in (("numpy", "numpy"), ("pillow", "PIL")):
         try:
             mod = __import__(import_name)
@@ -254,8 +285,8 @@ def run_installation():
         except ImportError:
             report["dependencies"][pkg] = "MISSING"
             report["warnings"].append(
-                f"Python package '{pkg}' belum terpasang di {sys.executable}. "
-                f"Jalankan: \"{sys.executable}\" -m pip install numpy pillow"
+                f"Python package '{pkg}' is missing in {sys.executable}. "
+                f"Run: \"{sys.executable}\" -m pip install numpy pillow"
             )
 
     manifest_path = os.path.join(ROOT_DIR, "dist", "install_report.json")
@@ -265,9 +296,9 @@ def run_installation():
     print("-" * 76)
     print(f" Python      : {report['python_executable']} (v{report['python_version']})")
     print(f" Dependencies: numpy={report['dependencies'].get('numpy')}, pillow={report['dependencies'].get('pillow')}")
-    print(f" Master DRXs : {len(report['generated_master_drxs'])} labeled CST .drx templates generated")
+    print(f" Master DRXs : {len(report['generated_master_drxs'])} labeled CST & PowerGrade .drx templates generated")
     print(f" Scripts     : {len(report['installed_scripts'])} location(s)")
-    print(f" Built-in LUT: {report['installed_lut_files']} CutFlow_xxxxxx.cube ({report['installed_lut_categories']} categories)")
+    print(f" Built-in LUT: {report['installed_lut_files']} .cube files ({report['installed_lut_categories']} categories)")
     print(f" Work Folder : {work_root}")
     if report["warnings"]:
         print(" Warnings:")

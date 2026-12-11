@@ -4,6 +4,22 @@ Catatan teknis proses perancangan, audit aset, verifikasi mesin warna, bundling,
 
 ---
 
+## Build Entry `#007` - `CutFlow Studio v1.4.0` (2026-12-11 +07:00)
+
+### 1. Plan B Architecture, 4 Multi-Level PowerGrades, English Teal `#00dbc2` UI, 244 LUTs & `SKILL.md`
+1. **Root-Cause Audit of Resolve `21.0.4.0005` (`Project.db`, `qwindows.dll` & `davinci_resolve.log`):**
+   - Confirmed `Sm2MpPhotoAlbumClip` owns an internal `Sm2Sequence` with zero row in `Sm2Timeline`, causing `project.GetCurrentTimeline()` to return `None` or a background `Sm2Timeline` even when a manually created Photo Album is open on screen.
+   - Confirmed Qt 5.15 `platforms\qwindows.dll` has zero implementation of `UIA_AutomationIdPropertyId` (`30011`), while supporting `UIA_NamePropertyId` (`30005`), `UIA_ControlTypePropertyId` (`30003`), bounding rectangles, and `InvokePattern` (`10000`).
+2. **Plan B Implementation (`photo_album_driver.py` & `resolve_bridge.py`):**
+   - Removed Header Row 2 (`CmbSyncTarget`, `EdtAlbumName`, `BtnSyncMedia`).
+   - Implemented `detect_active_sequence_from_resolve_log()` (`Current sequence (<Name>) is changed`) + `PhotoAlbumVirtualClipProxy` + full-state `.drx` baking (`corrector_type=1` Primary CDL + `0x860000A0/A1` 3D `.cube` LUTs + companion `96x54` `.png` thumbnail) applied via `Project.GetGallery()` (`CutFlow Live`) and Color Page Gallery `Apply Grade`.
+3. **4 Multi-Level PowerGrade `.drx` Templates (`drx_builder.py` & `constants.py`):**
+   - Added `Simple Grade (8 Nodes)`, `Standard Grade (12 Nodes)`, `Masking Grade (14 Nodes)` (with Compound `MASKING` Node `F7.8 = 126`), and `Effect PowerGrade (20 Nodes)` (matching FigJam `Power Grade CutFlow` with Compound `MASKING` + Dual Parallel Mixers `F7.8 = 68`).
+4. **English Teal `#00dbc2` UI, 36-Category / 244-LUT Catalog & `SKILL.md`:**
+   - Translated 100% of plugin UI to English, applied `#00dbc2` Teal accent (`10.5:1` AAA contrast), removed `"CopyCat"` text, expanded `LblAlertBanner` to `44px` min-height, synced all **36 folders / 244 `Lancea_*.cube` LUTs**, and authored `.agents/skills/cutflow-davinci-resolve/SKILL.md` + `SKILL.md`.
+
+---
+
 ## Build Entry `#006` - `CutFlow Studio v1.3.2` (2026-12-10 +07:00)
 
 ### 1. Perbaikan Kritis Force Close & Dukungan Penuh Thumbnail View pada `Add Photo Album`
